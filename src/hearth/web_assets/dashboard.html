@@ -48,7 +48,7 @@
           <div class="section-label">Projects<a class="icon-button" href="#/sessions/new" aria-label="New conversation"><svg><use href="#i-plus"/></svg></a></div>
           <div id="projects" class="projects"></div>
           <div class="side-bottom">
-            <a class="nav-item" href="#/tasks" data-view="tasks"><svg><use href="#i-tasks"/></svg>Tasks</a>
+            <a id="tasks-link" class="nav-item" href="#/tasks" data-view="tasks" hidden><svg><use href="#i-tasks"/></svg>Tasks</a>
             <a class="nav-item" href="#/knowledge" data-view="knowledge"><svg><use href="#i-book"/></svg>Knowledge</a>
             <a class="nav-item" href="#/hub" data-view="hub"><svg><use href="#i-hub"/></svg>Hub</a>
             <label class="setting">Open on
@@ -57,7 +57,6 @@
                 <option value="sessions">Conversations</option>
                 <option value="attention">Inbox</option>
                 <option value="hub">Hub</option>
-                <option value="tasks">Tasks</option>
                 <option value="knowledge">Knowledge</option>
               </select>
             </label>
@@ -247,17 +246,6 @@
             <p id="convo-commands" class="convo-fixed meta"></p>
             <p class="convo-fixed meta">Model and effort are fixed for this conversation. For others, <a href="#/sessions/new">start a new conversation</a>; it begins without this one's context.</p>
             <button id="convo-open" class="btn" type="button" disabled><svg><use href="#i-folder"/></svg>Open work folder</button>
-            <label class="setting">Warn when usage reaches
-              <select id="convo-usage-warn">
-                <option value="off">Off</option>
-                <option value="50">50%</option>
-                <option value="70">70%</option>
-                <option value="80">80%</option>
-                <option value="90">90%</option>
-                <option value="95">95%</option>
-                <option value="100">100%</option>
-              </select>
-            </label>
           </div>
         </aside>
       </div>

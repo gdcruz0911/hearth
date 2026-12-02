@@ -1,7 +1,7 @@
 // The Sessions view (ADR-0041): direct conversations with one CLI, from api/sessions, with each turn's events read
 // through the same transcript endpoint as tasks. Every value is written with textContent.
 (() => {
-  const { el, shown, badge, safeLink, api, stored, store } = window.Hearth;
+  const { el, shown, badge, safeLink, api } = window.Hearth;
   const $ = (id) => document.getElementById(id);
   const AGENTS = { claude: "Claude Code", codex: "Codex" };
   const state = { visible: false, selected: null, options: null, sessions: [], detail: null, turns: new Map(), sending: null, timer: 0, said: "",
@@ -242,8 +242,8 @@
   }
 
   function renderUsage() {
-    // Shown only: nothing here, or in the backend's send, stops a message at any level (ADR-0050).
-    const level = Number($("convo-usage-warn").value); // "Off" is NaN, which no number reaches.
+    // Shown only: nothing here, or in the backend's send, stops a message at any level.
+    const level = 90;
     const reached = (provider, value) => provider === state.detail?.provider && typeof value === "number" && value >= level;
     $("convo-usage").replaceChildren(...Object.keys(AGENTS).flatMap((provider) => {
       const row = (state.usage || []).find((item) => item.provider === provider) || {};
@@ -795,10 +795,6 @@
   $("convo-stop").addEventListener("click", stop);
   $("convo-open").addEventListener("click", openFolder);
   $("convo-publish").addEventListener("click", publish);
-  // shortcut: the desktop app's storage lasts one launch, so a chosen level returns to 90%; move it to a file if that matters (ADR-0050).
-  $("convo-usage-warn").value = stored("hearth-usage-warn", "90");
-  if (!$("convo-usage-warn").value) $("convo-usage-warn").value = "90";
-  $("convo-usage-warn").addEventListener("change", () => { store("hearth-usage-warn", $("convo-usage-warn").value); renderUsage(); });
   $("convo-changes-open").addEventListener("click", () => document.dispatchEvent(new CustomEvent("hearth:inspect", { detail: "changes" })));
   $("convo-message").addEventListener("input", () => {
     if (state.selected) typed(state.selected, $("convo-message").value);
