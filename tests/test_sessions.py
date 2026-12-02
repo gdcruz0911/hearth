@@ -335,6 +335,36 @@ class SessionTests(SessionTestCase):
         self.assertEqual(len(self.calls()), 1)
         self.assertEqual(len(sessions.detail(session_id)["turns"]), 1)
 
+    def test_a_turn_being_launched_reads_as_running_not_interrupted(self) -> None:
+        session_id = self.new()
+        seen, launch = [], sessions._launch
+
+        def launched(*args, **kwargs):
+            process = launch(*args, **kwargs)
+            seen.append(sessions.detail(session_id)["status"])  # What a poll is told before the turn's process ID is recorded.
+            return process
+
+        with mock.patch.object(sessions, "_launch", launched):
+            sessions.send(session_id, "Say hello", "send-0001")
+        self.settled(session_id)
+
+        self.assertEqual(seen, ["running"])
+
+    def test_a_turn_being_settled_reads_as_running_not_interrupted(self) -> None:
+        session_id = self.new()
+        seen, parse = [], tasks.parse_events
+
+        def parsed(*args, **kwargs):
+            seen.append(sessions.detail(session_id)["status"])  # What a poll is told after the CLI exits, before its end is recorded.
+            return parse(*args, **kwargs)
+
+        with mock.patch.object(tasks, "parse_events", parsed):
+            sessions.send(session_id, "Say hello", "send-0001")
+            self.settled(session_id)
+
+        self.assertEqual(seen, ["running"])
+        self.assertEqual(sessions.detail(session_id)["status"], "done")
+
     def test_a_new_message_while_a_turn_runs_is_refused(self) -> None:
         os.environ["FAKE_SESSION"] = "hang"
         session_id = self.new()

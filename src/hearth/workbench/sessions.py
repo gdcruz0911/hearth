@@ -340,7 +340,11 @@ def summary(task: dict, turns: bool = False) -> dict:
     replies = [run for run in task["runs"] if run["role"] != CHECK]  # The check Hearth runs after a turn is shown with that turn.
     found = {"id": task["id"], "project": task["project"], "title": task["goal"], "created": task["created"],
              # CLI-5's words: running during a turn or its check, otherwise how the last turn ended; None before the first turn.
-             "status": ("running" if task["status"] == "running" else "interrupted") if running else (replies[-1] if replies else {}).get("outcome"),
+             # A run being launched (no process ID yet) or being settled by this backend is not lost; a crash's leftover is
+             # settled when the backend starts.
+             "status": ("running" if task["status"] == "running" or last.get("pid") is None or last.get("owner") == os.getpid()
+                        else "interrupted") if running
+                       else (replies[-1] if replies else {}).get("outcome"),
              "provider": task["session"]["provider"], "mode": task["session"]["mode"], "model": task["session"]["model"],
              "effort": task["session"]["effort"], "resumable": bool(task["session"]["cli_session"]), "turn_count": len(replies),
              "updated": (last or {}).get("finished") or (last or {}).get("started") or task["created"], "worktree": task["worktree"]}
