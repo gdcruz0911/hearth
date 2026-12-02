@@ -253,7 +253,6 @@ a { color: var(--ember); }
 .node .halo { fill: none; stroke: transparent; stroke-width: 2; }
 .node:focus-visible .halo, .node.selected .halo { stroke: var(--ember); }
 .node.pressed .dot { transform: scale(0.92); }
-@media (hover: hover) and (pointer: fine) { .node:hover .dot { transform: scale(1.15); } }
 .node.hearth .dot { fill: var(--ember); stroke: none; }
 .node.project .dot, .node.knowledge .dot { fill: var(--panel); stroke: var(--text); stroke-width: 2; }
 .node.knowledge .dot { stroke: var(--attention); }
@@ -347,14 +346,14 @@ pre.turn-text { font-family: var(--mono); font-size: 12px; background: var(--sof
 .kmap { width: 100%; max-height: 340px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; display: block; }
 .kmap-link { stroke: var(--line); stroke-width: 1.2; }
 .kmap-node { cursor: pointer; outline: none; }
-.kmap-node circle { fill: var(--panel); stroke: var(--muted); stroke-width: 1.5; transition: transform 160ms var(--ease-out); transform-box: fill-box; transform-origin: center; }
+.kmap-node circle { fill: var(--panel); stroke: var(--muted); stroke-width: 1.5; }
 .kmap-node.hearth circle { fill: var(--ember); stroke: none; }
 .kmap-node.neighborhood circle { stroke: var(--attention); stroke-width: 2; }
 .kmap-node.document circle { fill: var(--muted); stroke: none; }
 .kmap-node.selected circle, .kmap-node:focus-visible circle { stroke: var(--ember); stroke-width: 3; }
 .kmap-node text { fill: var(--muted); font-size: 11px; text-anchor: middle; pointer-events: none; paint-order: stroke; stroke: var(--panel); stroke-width: 3px; }
-@media (hover: hover) and (pointer: fine) { .kmap-node:hover circle { transform: scale(1.15); } }
-@media (prefers-reduced-motion: reduce) { .btn:active, .kmap-node:hover circle { transform: none; } .kmap-node circle { transition: none; } }
+@media (hover: hover) and (pointer: fine) { .kmap-node:hover circle { stroke: var(--text); } }
+@media (prefers-reduced-motion: reduce) { .btn:active { transform: none; } }
 
 
 /* ---------- conversations (ADR-0041), after the selected workbench prototype ---------- */
@@ -438,7 +437,7 @@ pre.turn-text { font-family: var(--mono); font-size: 12px; background: var(--sof
 .recipient strong { color: var(--text); font-weight: 500; }
 .send { width: 28px; height: 28px; border-radius: 50%; border: 0; display: grid; place-items: center; background: var(--text); color: var(--panel); cursor: pointer; flex: none;
   transition: background-color 140ms ease, transform 120ms var(--ease-out); }
-.send:active { transform: scale(0.94); }
+.send:active { transform: scale(0.97); }
 .send:disabled { opacity: .4; cursor: default; }
 @media (hover: hover) and (pointer: fine) { .send:not(:disabled):hover { background: var(--ember); } }
 .composer-hint { margin: 0; padding: 8px 0 0; font-size: 11px; color: var(--muted); }
