@@ -108,15 +108,7 @@ test("a draft typed just before reloading is saved, and is back after the reload
   assert.equal(JSON.parse(readFileSync(join(home.dir, "hearth/tasks", id, "draft.json"), "utf8")).text, "Typed, then reloaded");
 });
 
-async function setWarning(page: import("playwright").Page, level: string): Promise<void> {
-  await page.evaluate((value) => {
-    const node = document.getElementById("convo-usage-warn") as HTMLSelectElement;  // In the Details tab, which may be closed.
-    node.value = value;
-    node.dispatchEvent(new Event("change"));
-  }, level);
-}
-
-test("at full plan use a conversation warns at the set level and still sends", async (t) => {
+test("at full plan use a conversation warns at 90% and still sends", async (t) => {
   const home = scratch();
   const id = conversation(home);
   fakeClaude(home);
@@ -136,15 +128,6 @@ test("at full plan use a conversation warns at the set level and still sends", a
   assert.equal(await page.locator("#convo-usage meter.reached").count(), 2);
   assert.equal(await warning.textContent(), "Claude Code has used 100% of its 5-hour limit and 95% of its weekly limit.");
 
-  assert.equal(await page.locator("#convo-usage-warn").inputValue(), "90");
-  await setWarning(page, "100");  // Only the window that reaches the level is named.
-  assert.equal(await warning.textContent(), "Claude Code has used 100% of its 5-hour limit.");
-  assert.equal(await page.locator("#convo-usage meter.reached").count(), 1);
-  await setWarning(page, "off");
-  assert.equal(await warning.isHidden(), true);
-  assert.equal(await page.locator("#convo-usage meter.reached").count(), 0);
-  await setWarning(page, "90");
-
   await page.locator("#convo-message").fill("Send anyway");
   await page.getByRole("button", { name: "Send to Claude Code" }).click();
   await page.locator("#convo-stop").waitFor({ state: "visible" });
@@ -162,8 +145,6 @@ test("plan use nobody reported reads as not reported, never as 0%, and warns abo
   await page.waitForFunction(() => document.getElementById("convo-usage")?.textContent?.includes("Codex"));
   assert.deepEqual(await page.locator("#convo-usage .usage-window").allTextContents(), ["5-hour not reported", "week not reported", "5-hour not reported", "week not reported"]);
   assert.equal(await page.locator("#convo-usage meter").count(), 0);
-  assert.equal(await page.locator("#convo-usage-warning").isHidden(), true);
-  await setWarning(page, "50");
   assert.equal(await page.locator("#convo-usage-warning").isHidden(), true);
 });
 

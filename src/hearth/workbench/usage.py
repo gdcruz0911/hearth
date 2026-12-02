@@ -32,7 +32,7 @@ def run(args: argparse.Namespace) -> int:
         print(_statusline(status.get("rate_limits") or {}))
         return 0
     codex, codex_at = _codex_sample(*codex_sessions())
-    claude, claude_at = _claude_sample(samples)
+    claude, claude_at = claude_newest(samples)
     rows = report(codex, claude, codex_at=codex_at, claude_at=claude_at)
     if args.json:
         print(json.dumps(rows))
@@ -53,7 +53,7 @@ def codex_limits(*sessions: Path) -> dict | None:
 
 def _codex_sample(*sessions: Path) -> tuple[dict | None, int | None]:
     for path in sorted((path for folder in sessions for path in folder.rglob("*.jsonl")), key=lambda p: p.stat().st_mtime, reverse=True):
-        for line in reversed(path.read_text(encoding="utf-8").splitlines()):
+        for line in reversed(_tail(path)):  # The newest log grows during a reply and is read on every poll, so only its end.
             if '"token_count"' not in line:
                 continue
             try:
@@ -76,6 +76,33 @@ def _claude_sample(samples: Path) -> tuple[dict | None, int | None]:
         return None, None
     sample = json.loads(line)
     return sample["rate_limits"], sample.get("at")
+
+
+def claude_newest(samples: Path) -> tuple[dict | None, int | None]:
+    """The newer of the status line's last sample and the last plan use a Claude run Hearth started reported."""
+    try:
+        line = _claude_sample(samples)
+    except (ValueError, KeyError, TypeError):  # The status line may be mid-write; the runs still count.
+        line = (None, None)
+    found = [sample for sample in (line, _claude_run_sample(hearth_home())) if sample[0]]
+    return max(found, key=lambda sample: sample[1] or 0) if found else (None, None)
+
+
+def _claude_run_sample(home: Path) -> tuple[dict | None, int | None]:
+    # Claude Code's stream-json output carries a rate_limit_event, with utilization as a fraction (0.5 read 54-56% on the status line).
+    for path in sorted(home.glob("tasks/*/runs/*claude*/events.jsonl"), key=lambda p: p.stat().st_mtime, reverse=True):
+        for line in reversed(_tail(path)):
+            if '"rate_limit_event"' not in line:
+                continue
+            try:
+                windows = json.loads(line)["rate_limit_info"]["unifiedWindows"]
+                limits = {name: {"used_percentage": round(windows[name]["utilization"] * 100, 1), "resets_at": windows[name]["resetsAt"]}
+                          for name in ("five_hour", "seven_day") if name in windows}
+            except (ValueError, KeyError, TypeError):
+                continue
+            if limits:
+                return limits, int(path.stat().st_mtime)
+    return None, None
 
 
 def record_statusline(status: dict, samples: Path, now: float | None = None) -> None:
@@ -158,6 +185,16 @@ def _statusline(limits: dict) -> str:
 
 def _percent(value: float | None) -> str:
     return "-" if value is None else f"{value:g}%"
+
+
+def _tail(path: Path, size: int = 1 << 20) -> list[str]:
+    """The whole lines in the last `size` bytes of a log."""
+    with path.open("rb") as file:
+        file.seek(0, 2)
+        start = max(file.tell() - size, 0)
+        file.seek(start)
+        lines = file.read().decode("utf-8", errors="replace").splitlines()
+    return lines[1:] if start else lines  # shortcut: an event further back than 1 MB is missed, so an older log answers instead.
 
 
 def _last_line(path: Path) -> str | None:

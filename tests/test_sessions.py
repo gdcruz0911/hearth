@@ -234,13 +234,38 @@ class SessionTests(SessionTestCase):
             self.assertIsNone(row["five_hour"])
             self.assertIsNone(row["week"])
 
-    def test_an_unreadable_usage_log_never_stops_the_list_or_a_send(self) -> None:
+    def test_an_unreadable_usage_log_never_stops_the_list_or_a_send_or_hides_the_other_agent(self) -> None:
         self.write_claude_usage('{"rate_limits": {"five_hour"')  # The statusline may be mid-write.
-        self.assertEqual(sessions.listing()["usage"], [])
+        week = {"used_percent": 46, "resets_at": time.time() + 3600}
+        codex = self.home / ".codex/sessions/2026/12/01/rollout.jsonl"
+        codex.parent.mkdir(parents=True)
+        codex.write_text(json.dumps({"timestamp": "2026-12-01T10:00:00+00:00",
+                                     "payload": {"type": "token_count", "rate_limits": {"secondary": week}}}) + "\n", encoding="utf-8")
+        rows = {row["provider"]: row["week"] for row in sessions.listing()["usage"]}
+        self.assertEqual(rows, {"claude": None, "codex": 46})
         session_id = self.new()
         sessions.send(session_id, "Say hello", "send-0001")
         self.settled(session_id)
         self.assertEqual(len(self.calls()), 1)
+
+    def test_claude_use_comes_from_hearths_own_claude_runs_when_newer_than_the_status_line(self) -> None:
+        old = {"used_percentage": 10, "resets_at": time.time() + 3600}
+        self.write_claude_usage(json.dumps({"at": int(time.time()) - 600, "rate_limits": {"five_hour": old, "seven_day": old}}))
+        run = self.home / ".hearth/tasks/20261201-100000/runs/01-session-claude/events.jsonl"
+        run.parent.mkdir(parents=True)
+        resets = int(time.time()) + 3600
+        run.write_text("\n".join([
+            json.dumps({"type": "rate_limit_event", "rate_limit_info": {"unifiedWindows": {
+                "five_hour": {"utilization": 0.07, "resetsAt": resets}, "seven_day": {"utilization": 0.5, "resetsAt": resets}}}}),
+            '{"type": "rate_limit_event", "rate_limit_info": {"unifiedWindows"',  # Mid-write: the whole line before it answers.
+        ]) + "\n", encoding="utf-8")
+
+        claude = next(row for row in sessions.listing()["usage"] if row["provider"] == "claude")
+
+        self.assertEqual((claude["five_hour"], claude["week"]), (7.0, 50.0))
+        self.write_claude_usage(json.dumps({"at": int(time.time()) + 600, "rate_limits": {"five_hour": old, "seven_day": old}}))
+        claude = next(row for row in sessions.listing()["usage"] if row["provider"] == "claude")
+        self.assertEqual((claude["five_hour"], claude["week"]), (10, 10))  # A newer status line sample wins.
 
     def test_starting_a_conversation_runs_nothing_and_the_same_request_makes_one(self) -> None:
         first = sessions.create("demo", "claude", "edit", None, "medium", "request-0001")

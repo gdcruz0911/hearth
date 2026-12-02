@@ -250,9 +250,15 @@ def listing() -> dict:
 
 
 def _usage() -> list[dict]:
-    """Each agent's plan use, to show and never to act on (ADR-0050); a log that cannot be read leaves it unknown, and the list still loads."""
+    """Each agent's plan use, to show and never to act on; a log that cannot be read leaves only its agent unknown, and the list still loads."""
+    def read(source):
+        try:
+            return source()
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):  # CODE-3: these logs may be mid-write, or change shape.
+            return None
     try:
-        return usage.report(usage.codex_limits(*usage.codex_sessions()), usage.claude_limits(tasks._home() / "usage/claude-limits.jsonl"))
+        return usage.report(read(lambda: usage.codex_limits(*usage.codex_sessions())),
+                            read(lambda: usage.claude_newest(tasks._home() / "usage/claude-limits.jsonl")[0]))
     except (OSError, ValueError, KeyError, TypeError, AttributeError):  # CODE-3: these logs may be mid-write, or change shape.
         return []
 
