@@ -22,8 +22,9 @@ function conversation(home: Scratch, request = "request-draft-01"): string {
     mkdirSync(join(home.dir, "hearth"), { recursive: true });
     writeFileSync(join(home.dir, "hearth/projects.json"), JSON.stringify({ demo: { path: project, check: "true", providers: ["claude", "codex"] } }));
   }
-  // Starting a conversation runs no agent, so none is needed here.
-  return execFileSync(python, ["-c", `from hearth.workbench import sessions; print(sessions.create('demo', 'claude', 'edit', None, 'medium', '${request}')['id'])`],
+  // Starting a conversation runs no agent, so none is needed here. Full access, the default, since these fakes do not answer
+  // the approval handshake a guarded Claude turn starts with; the Python tests cover that.
+  return execFileSync(python, ["-c", `from hearth.workbench import sessions; print(sessions.create('demo', 'claude', 'full', None, 'medium', '${request}')['id'])`],
                       { env }).toString().trim();
 }
 
