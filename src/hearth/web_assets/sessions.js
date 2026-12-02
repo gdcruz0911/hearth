@@ -314,26 +314,22 @@
     const node = el("li", "convo-turn");
     const clock = (value) => {
       const at = window.Hearth.time(value);
-      return el("time", "", at ? at.toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) : "");
+      const stamp = el("time");
+      if (at) stamp.append(el("span", "", at.toLocaleDateString([], { month: "short", day: "numeric" })), el("span", "", at.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })));
+      return stamp;
     };
     const mine = el("div", "message mine");
-    const myHead = el("div", "message-head", "You");
-    myHead.append(clock(turn.started));
     const myBody = el("div");
-    myBody.append(myHead, el("p", "said-text", turn.message));
-    const me = el("span", "avatar you");
-    me.append(icon("user"));
-    mine.append(me, myBody);
+    myBody.append(el("div", "message-head", "You"), el("p", "said-text", turn.message));
+    mine.append(clock(turn.started), myBody);
     const reply = el("div", "message reply");
     const head = el("div", "message-head", agent(state.detail.provider));
-    head.append(clock(turn.started), el("small", "", "agent output"));
+    head.append(el("small", "", "agent output"));
     const items = el("ol", "reply-items");
     const foot = el("div", "turn-foot");
     const body = el("div");
     body.append(head, items, foot);
-    const avatar = el("span", "avatar agent");
-    avatar.append(icon("flame"));
-    reply.append(avatar, body);
+    reply.append(clock(turn.started), body);
     node.append(mine, reply);
     return { node, items, foot, turn, offset: 0, done: false, draft: null, tool: null, footKey: "", work: null, steps: 0, failed: 0 };
   }

@@ -33,7 +33,7 @@ h1, h2, h3, h4, h5, h6, strong, b, th { font-weight: 500; }
 svg { flex: none; }
 /* One sprite: 16px icons for controls, 12px beside small text; each stroke renders 1px wide. */
 svg:has(> use) { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
-.app .avatar svg, .app .capability svg, .app .recipient svg, .app #convo-open svg, .work-steps > summary svg, .finished summary svg { width: 12px; height: 12px; stroke-width: 2; }
+.app .capability svg, .app .recipient svg, .app #convo-open svg, .work-steps > summary svg, .finished summary svg { width: 12px; height: 12px; stroke-width: 2; }
 
 /* ---------- the shell: titlebar, sidebar, panel, inspector, status bar ---------- */
 .app { height: 100vh; display: grid; grid-template-rows: 52px minmax(0, 1fr) 28px; }
@@ -391,11 +391,12 @@ pre.turn-text { font-family: var(--mono); font-size: 12px; background: var(--sof
 .convo-empty { text-align: center; padding-top: 18vh; }
 .day { text-align: center; font-size: 11px; color: var(--muted); }
 .convo-turn { display: flex; flex-direction: column; gap: 28px; }
-.message { display: grid; grid-template-columns: 24px minmax(0, 1fr); column-gap: 12px; }
-.avatar { width: 24px; height: 24px; border-radius: 50%; display: inline-grid; place-items: center; background: var(--soft); border: 1px solid var(--line); font-size: 11px; color: var(--muted); }
-.avatar.agent { border-radius: 6px; color: var(--text-2); }
+/* The ledger: each entry's time sits in a ruled monospace margin, left of what was said. */
+.message { display: grid; grid-template-columns: 72px minmax(0, 1fr); column-gap: 16px; }
+.message > time { font-family: var(--mono); font-size: 11px; line-height: 16px; color: var(--muted); padding: 2px 12px 0 0; border-right: 1px solid var(--line-soft); }
+.message > time span { display: block; }
 .message-head { display: flex; align-items: center; gap: 8px; margin: 2px 0 12px; font-size: 12px; font-weight: 500; }
-.message-head time, .message-head small { font-size: 11px; font-weight: 400; color: var(--muted); }
+.message-head small { font-size: 11px; font-weight: 400; color: var(--muted); }
 .said-text { display: inline-block; justify-self: start; margin: 0; background: var(--soft); border-radius: 4px 8px 8px; padding: 8px 16px; font-size: 14px; line-height: 1.7; white-space: pre-wrap; overflow-wrap: anywhere; }
 .reply-items { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 12px; }
 .reply-text { font-size: 14px; line-height: 1.8; white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -553,7 +554,6 @@ ol.md-list { list-style: decimal; }
 .changes-card .btn:last-child { border-radius: 0 8px 8px 0; }
 .convo-changes-body .diff-line { white-space: pre-wrap; overflow-wrap: anywhere; grid-template-columns: 32px 32px 1fr; }
 @media (min-width: 1181px) { .workspace:has(> .work:not([hidden]) #work-changes:not([hidden])) { grid-template-columns: 248px minmax(0, 1fr) clamp(304px, 34vw, 560px); } }
-.avatar.you { color: var(--muted); }
 .find-dialog input::-webkit-search-cancel-button { appearance: none; }
 .convo-meta .field-label { font-family: var(--mono); font-size: 11px; text-transform: lowercase; }
 .session-words { display: grid; min-width: 0; gap: 1px; }
