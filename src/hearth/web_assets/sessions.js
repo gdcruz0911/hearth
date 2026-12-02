@@ -551,7 +551,7 @@
     const took = turn.finished && window.Hearth.span(turn.started, turn.finished);
     const words = [took ? `Worked for ${took}` : turn.finished ? "Worked" : "Working", `${view.steps} step${view.steps === 1 ? "" : "s"}`];
     if (view.failed) words.push(`${view.failed} failed`);
-    view.work.firstElementChild.textContent = words.join(" · ");
+    view.work.firstElementChild.replaceChildren(el("span", "", words.join(" · ")), icon("chevron"));
     view.work.classList.toggle("error", view.failed > 0);
   }
 
