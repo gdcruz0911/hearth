@@ -87,7 +87,7 @@ svg:has(> use) { width: 16px; height: 16px; fill: none; stroke: currentColor; st
 .main > .view { flex: 1; min-height: 0; }
 .main > .status { margin: 8px 16px 0; }
 .knowledge-view, .attention-view { overflow-y: auto; padding: 28px var(--gutter); }
-.statusbar { display: flex; align-items: center; gap: 16px; padding: 0 20px; color: var(--muted); font-size: 11px; font-family: var(--mono); }
+.statusbar { display: flex; align-items: center; gap: 16px; padding: 0 16px; color: var(--muted); font-size: 11px; font-family: var(--mono); }
 .status-item { display: flex; align-items: center; gap: 8px; }
 .status-item:empty { display: none; }
 .statusbar .state-dot { width: 5px; height: 5px; }
@@ -383,7 +383,7 @@ pre.turn-text { font-family: var(--mono); font-size: 12px; background: var(--sof
 .crumb { color: var(--muted); font-size: 12px; white-space: nowrap; }
 .slash { color: var(--line); }
 .work-header h2 { font-size: 12px; font-weight: 500; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
-.convo-tabs { display: flex; align-items: center; gap: 4px; min-height: 40px; padding: 0 12px; border-bottom: 1px solid var(--line-soft); overflow-x: auto; flex: none; scrollbar-width: none; }
+.convo-tabs { display: flex; align-items: center; gap: 4px; min-height: 40px; padding: 0 8px; border-bottom: 1px solid var(--line-soft); overflow-x: auto; flex: none; scrollbar-width: none; }
 .convo-tab { display: flex; align-items: center; gap: 8px; padding: 8px; color: var(--muted); font-size: 11px; white-space: nowrap; text-decoration: none; border-bottom: 1px solid transparent; max-width: 280px; }
 .convo-tab span:last-child { overflow: hidden; text-overflow: ellipsis; }
 .convo-tab[aria-current="page"] { color: var(--text); border-bottom-color: var(--ember); }
@@ -443,7 +443,7 @@ pre.turn-text { font-family: var(--mono); font-size: 12px; background: var(--sof
 .send:active { transform: scale(0.94); }
 .send:disabled { opacity: .4; cursor: default; }
 @media (hover: hover) and (pointer: fine) { .send:not(:disabled):hover { background: var(--ember); } }
-.composer-hint { margin: 0; padding: 8px 4px 0; font-size: 11px; color: var(--muted); }
+.composer-hint { margin: 0; padding: 8px 0 0; font-size: 11px; color: var(--muted); }
 .usage-warning { color: var(--attention); }
 .usage-line { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; }
 .usage-window { display: inline-flex; align-items: center; gap: 4px; }
