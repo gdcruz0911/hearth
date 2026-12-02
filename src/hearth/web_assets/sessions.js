@@ -113,6 +113,22 @@
     const provider = (document.querySelector("#convo-agents input:checked") || {}).value;
     $("convo-model").value = (provider && project.models[provider]) || "";
     $("convo-model").placeholder = provider ? "the CLI's default" : "";
+    fillPick($("convo-models"), $("convo-effort"), provider, $("convo-model").value.trim(), $("convo-effort").value || "medium");
+  }
+
+  function fillPick(list, select, provider, model, keep) {
+    // The CLI's models to pick from (any name can still be typed), and the effort levels the chosen model takes.
+    const info = ((state.options || {}).agents || {})[provider] || {};
+    const models = info.models || [];
+    list.replaceChildren(...models.map((row) => { const o = el("option"); o.value = row.id; return o; }));
+    const row = models.find((item) => item.id === model);
+    const levels = (row && row.efforts && row.efforts.length ? row.efforts : info.efforts) || [keep];
+    select.replaceChildren(...levels.map((level) => { const o = el("option", "", level); o.value = level; return o; }));
+    select.value = levels.includes(keep) ? keep : levels.includes("medium") ? "medium" : levels[0];
+  }
+
+  function fillTurnPick(keep) {
+    if (state.detail) fillPick($("convo-turn-models"), $("convo-turn-effort"), state.detail.provider, $("convo-turn-model").value.trim(), keep);
   }
 
   async function start(event) {
@@ -273,8 +289,14 @@
     $("convo-meta").lastElementChild.lastElementChild.classList.add("path");
     $("convo-mode").replaceChildren(icon("shield"), el("span", "", session.mode === "full" ? "Full access" : session.mode === "edit" ? "Guarded" : "Read only"));
     // The recipient is fixed for a conversation: another agent is another conversation.
-    $("convo-recipient").replaceChildren(icon("flame"), el("span", "", "To "), el("strong", "", agent(session.provider)),
-      el("span", "", `· ${session.model || "CLI default"} · ${session.effort}`));
+    $("convo-recipient").replaceChildren(icon("flame"), el("span", "", "To "), el("strong", "", agent(session.provider)));
+    if (state.choiceFor !== session.id) {
+      // Filled when a conversation opens and after a send, never on a poll: a choice being made is not overwritten.
+      state.choiceFor = session.id;
+      $("convo-turn-model").value = session.model || "";
+      $("convo-turn-model").placeholder = "the CLI's default";
+      fillTurnPick(session.effort);
+    }
     renderList();
     const commands = $("convo-commands");
     commands.replaceChildren(el("span", "", session.commands?.description || ""));
@@ -666,7 +688,8 @@
     const message = $("convo-message").value.trim();
     if (!message || running() || state.sending) return;
     // The same ID goes with every retry of this message, so Hearth starts it once however often it arrives.
-    state.sending = state.sending || { id: requestId(), message, at: (state.drafts.get(state.selected) || {}).at || 0 };
+    state.sending = state.sending || { id: requestId(), message, at: (state.drafts.get(state.selected) || {}).at || 0,
+                                       model: $("convo-turn-model").value.trim(), effort: $("convo-turn-effort").value };
     composer();
     say(`Sending to ${agent(state.detail.provider)}.`);
     const error = $("convo-send-error");
@@ -674,8 +697,9 @@
     const sent = state.sending;
     try {
       const { session } = await api(`sessions/${encodeURIComponent(from)}/send`,
-                                    { message: sent.message, send: sent.id, draft_at: sent.at });
+                                    { message: sent.message, send: sent.id, draft_at: sent.at, model: sent.model, effort: sent.effort });
       if (state.sending === sent) state.sending = null;
+      if (state.selected === from) state.choiceFor = null; // Shows what Hearth saved, such as the default for an emptied model.
       // A turn that could not start keeps the text, and so does text typed after pressing Send, which is newer.
       // Only the sent conversation's own draft is cleared; the box on screen changes only if it still shows that draft.
       const draft = state.drafts.get(from);
@@ -737,6 +761,7 @@
         renderList();
         renderUsage();
         if (changed && !$("convo-form").hidden) fillForm(); // Never rebuilt under the keeper's pointer for nothing.
+        if (changed) fillTurnPick($("convo-turn-effort").value);
       }
       // Read from the address, not state.visible: the keeper may have just left, and the page hears of it only after this runs.
       const [view, id] = window.location.hash.replace(/^#\//, "").split("/");
@@ -788,6 +813,9 @@
   });
   $("convo-project").addEventListener("change", () => { state.formProject = $("convo-project").value; fillAgents(); });
   $("convo-agents").addEventListener("change", fillModel);
+  $("convo-model").addEventListener("input", () => fillPick($("convo-models"), $("convo-effort"),
+    (document.querySelector("#convo-agents input:checked") || {}).value, $("convo-model").value.trim(), $("convo-effort").value));
+  $("convo-turn-model").addEventListener("input", () => fillTurnPick($("convo-turn-effort").value));
   $("convo-form").addEventListener("submit", start);
   $("convo-composer").addEventListener("submit", send);
   $("convo-stop").addEventListener("click", stop);
