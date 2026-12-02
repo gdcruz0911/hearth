@@ -124,7 +124,7 @@ test("at full plan use a conversation warns at 90% and still sends", async (t) =
   const warning = page.locator("#convo-usage-warning");
   await warning.waitFor({ state: "visible" });
   const windows = page.locator("#convo-usage .usage-window");
-  assert.deepEqual(await windows.allTextContents(), ["5-hour 100%", "week 95%", "5-hour not reported", "week not reported"]);
+  assert.deepEqual(await windows.allTextContents(), ["5-hour 100%", "week 95%"]);  // Codex reported nothing, so its windows are left out.
   assert.equal(await page.locator("#convo-usage meter").count(), 2);  // A bar only for a number that exists.
   assert.equal(await page.locator("#convo-usage meter.reached").count(), 2);
   assert.equal(await warning.textContent(), "Claude Code has used 100% of its 5-hour limit and 95% of its weekly limit.");
@@ -137,14 +137,14 @@ test("at full plan use a conversation warns at 90% and still sends", async (t) =
   assert.equal(await page.locator("#convo-send-error").isHidden(), true);
 });
 
-test("plan use nobody reported reads as not reported, never as 0%, and warns about nothing", async (t) => {
+test("plan use nobody reported is left out, never shown as 0%, and warns about nothing", async (t) => {
   const home = scratch();
   const id = conversation(home);
   const { app } = await openApp(t, home, realBackend(home.dir), { env: { PATH: "/usr/bin:/bin" } });
   const page = await windowShowing(app, "Live ·");
   await page.evaluate((session) => void (window.location.hash = `#/sessions/${session}`), id);
   await page.waitForFunction(() => document.getElementById("convo-usage")?.textContent?.includes("Codex"));
-  assert.deepEqual(await page.locator("#convo-usage .usage-window").allTextContents(), ["5-hour not reported", "week not reported", "5-hour not reported", "week not reported"]);
+  assert.deepEqual(await page.locator("#convo-usage .usage-window").allTextContents(), []);
   assert.equal(await page.locator("#convo-usage meter").count(), 0);
   assert.equal(await page.locator("#convo-usage-warning").isHidden(), true);
 });

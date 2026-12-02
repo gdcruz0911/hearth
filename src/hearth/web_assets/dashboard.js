@@ -21,7 +21,7 @@ function el(tag, className, text) {
 }
 
 function shown(value) {
-  return value === null || value === undefined || value === "" ? "not reported" : String(value); // UI-8
+  return value === null || value === undefined ? "" : String(value); // UI-8: a missing value is left out, never labelled
 }
 
 function safeLink(url) {
@@ -36,7 +36,7 @@ function safeLink(url) {
 
 function badge(status) {
   const known = KNOWN.has(status);
-  return el("span", `badge ${known ? status : "other"}`, known ? status : `${shown(status)} (unrecognized)`);
+  return el("span", `badge ${known ? status : "other"}`, shown(status));
 }
 
 function interactive(task) {
@@ -159,6 +159,7 @@ let current = { task: null, run: null, session: null, diffKey: null };
 function field(label, value) {
   const row = el("div", "field");
   row.append(el("span", "field-label", label), el("span", "field-value", shown(value)));
+  row.hidden = !shown(value);
   return row;
 }
 

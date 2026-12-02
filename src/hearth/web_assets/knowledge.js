@@ -141,7 +141,7 @@
         "needs reindex": "Your imported evidence changed. Rebuild the local semantic index before using the map.",
         ready: "The local semantic index is current.",
       };
-      parts.push(el("p", "meta", lines[state.indexStatus] || `${shown(state.indexStatus)} (unrecognized)`));
+      parts.push(el("p", "meta", lines[state.indexStatus] || shown(state.indexStatus)));
       if (job.status === "cancelled") parts.push(el("p", "meta", "The last rebuild was cancelled. No incomplete index was activated."));
       if (job.status === "failed") parts.push(el("p", "meta", job.error || "The last rebuild stopped before completion. No incomplete index was activated."));
       if (job.status === "interrupted") parts.push(el("p", "meta", "The last rebuild was interrupted when Hearth stopped. No incomplete index was activated."));
@@ -155,14 +155,14 @@
   }
 
   function benchmark(figures) {
-    const seconds = (value) => (!Number.isFinite(value) ? "not reported" : value < 60 ? `${value.toFixed(value < 10 ? 1 : 0)} sec` : `${Math.floor(value / 60)} min ${Math.round(value % 60)} sec`);
+    const seconds = (value) => (!Number.isFinite(value) ? "" : value < 60 ? `${value.toFixed(value < 10 ? 1 : 0)} sec` : `${Math.floor(value / 60)} min ${Math.round(value % 60)} sec`);
     const memory = figures.peak_resident_memory_bytes;
     const rows = [["Elapsed", seconds(figures.elapsed_seconds)], ["Hearth CPU", seconds(figures.cpu_seconds)],
-      ["Peak memory", Number.isFinite(memory) && memory > 0 ? `${(memory / 1048576).toFixed(memory >= 10485760 ? 0 : 1)} MB` : "not reported"],
+      ["Peak memory", Number.isFinite(memory) && memory > 0 ? `${(memory / 1048576).toFixed(memory >= 10485760 ? 0 : 1)} MB` : ""],
       ["Current rate", figures.evidence_units_per_minute ? `${Math.round(figures.evidence_units_per_minute).toLocaleString()} units/min` : "preparing"]];
     const box = el("div", "benchmark");
     box.append(el("h3", "group", "This rebuild"));
-    for (const [label, value] of rows) {
+    for (const [label, value] of rows.filter(([, value]) => value)) {
       const row = el("div", "field");
       row.append(el("span", "field-label", label), el("span", "field-value", value));
       box.append(row);
@@ -221,7 +221,7 @@
         el("p", "meta", `${found.document.page_count} pages · ${found.document.chunk_count} chunks · #${found.document.id}`)];
       const pages = el("ul", "plain");
       for (const page of found.pages) {
-        const method = page.extraction_method === "ocr" ? ` · OCR, confidence ${page.ocr_confidence == null ? "not reported" : page.ocr_confidence.toFixed(2)}; verify against the original` : "";
+        const method = page.extraction_method === "ocr" ? ` · OCR${page.ocr_confidence == null ? "" : `, confidence ${page.ocr_confidence.toFixed(2)}`}; verify against the original` : "";
         pages.append(el("li", "", `Page ${page.page_number} · ${page.section || "no section"} · ${page.chunks.length} chunks${method}`));
       }
       parts.push(pages);

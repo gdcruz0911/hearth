@@ -226,18 +226,16 @@
   }
 
   function percent(value) {
-    return typeof value === "number" ? `${+value.toFixed(1)}%` : "not reported"; // UI-8: a missing number is never 0%.
+    return typeof value === "number" ? `${+value.toFixed(1)}%` : ""; // UI-8: a missing number is left out, never shown as 0%.
   }
 
   function usageWindow(name, value, reached) {
+    if (typeof value !== "number") return ""; // UI-8: a window with no figure is left out.
     const item = el("span", "usage-window");
-    if (typeof value === "number") {
-      const bar = el("meter", reached ? "reached" : "");
-      Object.assign(bar, { min: 0, max: 100, value });
-      bar.setAttribute("aria-hidden", "true"); // The number beside it says the same.
-      item.append(bar);
-    }
-    item.append(`${name} ${percent(value)}`);
+    const bar = el("meter", reached ? "reached" : "");
+    Object.assign(bar, { min: 0, max: 100, value });
+    bar.setAttribute("aria-hidden", "true"); // The number beside it says the same.
+    item.append(bar, `${name} ${percent(value)}`);
     return item;
   }
 
@@ -279,7 +277,7 @@
       el("span", "", `· ${session.model || "CLI default"} · ${session.effort}`));
     renderList();
     const commands = $("convo-commands");
-    commands.replaceChildren(el("span", "", session.commands?.description || "Command permissions not reported."));
+    commands.replaceChildren(el("span", "", session.commands?.description || ""));
     if (session.commands?.check) commands.append(" ", el("code", "", session.commands.check), " may run.");
     if (session.commands?.turn_check) commands.append(" Codex was told to run ", el("code", "", session.commands.turn_check), " for its own checks.");
     if (session.commands?.host_check) commands.append(" After a turn that changes files, Hearth runs ", el("code", "", session.commands.host_check), " outside the sandbox.");

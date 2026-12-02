@@ -342,6 +342,7 @@
   function field(label, value) {
     const row = H().el("div", "field");
     row.append(H().el("span", "field-label", label), H().el("span", "field-value", H().shown(value)));
+    row.hidden = !H().shown(value);
     return row;
   }
 
