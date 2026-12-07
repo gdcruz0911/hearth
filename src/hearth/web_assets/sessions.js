@@ -312,16 +312,10 @@
 
   function turnView(turn) {
     const node = el("li", "convo-turn");
-    const clock = (value) => {
-      const at = window.Hearth.time(value);
-      const stamp = el("time");
-      if (at) stamp.append(el("span", "", at.toLocaleDateString([], { month: "short", day: "numeric" })), el("span", "", at.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })));
-      return stamp;
-    };
     const mine = el("div", "message mine");
     const myBody = el("div");
     myBody.append(el("div", "message-head", "You"), el("p", "said-text", turn.message));
-    mine.append(clock(turn.started), myBody);
+    mine.append(myBody);
     const reply = el("div", "message reply");
     const head = el("div", "message-head", agent(state.detail.provider));
     head.append(el("small", "", "agent output"));
@@ -329,7 +323,7 @@
     const foot = el("div", "turn-foot");
     const body = el("div");
     body.append(head, items, foot);
-    reply.append(clock(turn.started), body);
+    reply.append(body);
     node.append(mine, reply);
     return { node, items, foot, turn, offset: 0, done: false, draft: null, tool: null, footKey: "", work: null, steps: 0, failed: 0 };
   }
