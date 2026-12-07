@@ -403,14 +403,16 @@ pre.turn-text { font-family: var(--mono); font-size: 12px; background: var(--sof
 .reply-text.failed { color: var(--failed); }
 .reply-text.partial { border-left: 2px solid var(--line); padding-left: 12px; color: var(--muted); }
 .reply-step details { font-size: 11px; color: var(--text-2); border-bottom: 1px solid var(--line-soft); }
-.reply-step summary { cursor: pointer; padding: 8px 0; display: flex; gap: 8px; align-items: center; min-width: 0; list-style: none; }
+/* Each tool step's name sits in the ledger margin, under the time; the summary reaches back over the margin
+   (88px) plus the step list's indent and rule (13px), and a long name wraps so its row grows to hold it. */
+.reply-step summary { cursor: pointer; padding: 8px 0; margin-left: -101px; display: grid; grid-template-columns: 60px 41px auto minmax(0, 1fr); align-items: center; list-style: none; }
 .reply-step summary::-webkit-details-marker { display: none; }
 /* A step is neutral until its output lands: a check for success, a ring for failure. */
-.reply-step summary::before { content: ""; width: 5px; height: 5px; border-radius: 50%; background: var(--line); flex: none; }
+.reply-step summary::before { content: ""; grid-area: 1 / 3; margin-right: 8px; width: 5px; height: 5px; border-radius: 50%; background: var(--line); }
 .reply-step details.done summary::before { background: none; width: 9px; height: 5px; border-radius: 0; border: solid var(--ok); border-width: 0 0 1.5px 1.5px; transform: rotate(-45deg) translateY(-2px); }
 .reply-step details.error summary::before { background: none; width: 7px; height: 7px; border-radius: 50%; border: 1.5px solid var(--failed); transform: none; }
-.step-tool { color: var(--text); font-weight: 500; flex: none; }
-.step-arg { font-family: var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.step-tool { grid-area: 1 / 1; font-family: var(--mono); color: var(--muted); overflow-wrap: anywhere; }
+.step-arg { grid-area: 1 / 4; font-family: var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .step-output { margin: 0 0 8px; padding: 8px; background: var(--bg); border-radius: 6px; font-family: var(--mono); font-size: 11px; color: var(--text); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 16em; overflow: auto; }
 .step-output.error { color: var(--failed); }
 .turn-foot { display: flex; flex-direction: column; gap: 8px; margin-top: 16px; }
