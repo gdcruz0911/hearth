@@ -432,6 +432,8 @@ pre.turn-text { font-family: var(--mono); font-size: 12px; background: var(--sof
 .capability { display: flex; align-items: center; gap: 4px; color: var(--muted); font-size: 11px; }
 .recipient { display: flex; align-items: center; gap: 8px; margin-left: auto; font-size: 11px; color: var(--muted); white-space: nowrap; min-width: 0; }
 .recipient strong { color: var(--text); font-weight: 500; }
+.pick { font: inherit; font-size: 11px; color: var(--text); background: var(--bg); border: 1px solid var(--line-soft); border-radius: 6px; padding: 4px 8px; min-height: 24px; }
+.pick-model { width: 150px; }
 .send { width: 28px; height: 28px; border-radius: 50%; border: 0; display: grid; place-items: center; background: var(--text); color: var(--panel); cursor: pointer; flex: none;
   transition: background-color 140ms ease, transform 120ms var(--ease-out); }
 .send:active { transform: scale(0.97); }
