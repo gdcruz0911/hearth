@@ -489,7 +489,7 @@ pre.turn-text { font-family: var(--mono); font-size: 12px; background: var(--sof
 .inbox-row .state-dot { margin-top: 8px; }
 .inbox-row strong { display: block; font-weight: 500; margin-bottom: 8px; overflow-wrap: anywhere; }
 .inbox-row small { color: var(--muted); font-size: 12px; }
-.inbox-row code { display: block; margin-top: 8px; font-family: var(--mono); font-size: 11px; color: var(--muted); }
+.inbox-row code, .activity code { display: block; margin-top: 8px; font-family: var(--mono); font-size: 11px; color: var(--muted); }
 .inbox-row > svg:last-child { margin-left: auto; color: var(--muted); transform: rotate(-90deg); }
 @media (hover: hover) and (pointer: fine) { .inbox-row:hover { background: var(--hover); } }
 
