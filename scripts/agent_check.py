@@ -192,7 +192,9 @@ class Check:
         return captured
 
     def round_a(self) -> None:
-        self.sessions = {agent: self.api("POST", "sessions", {"project": "hearth", "provider": agent, "mode": "edit", "effort": "medium",
+        # Full access, the default mode: Guarded Claude asks before any command that is not the check as written (it pipes it
+        # into tail), and nothing here answers; Guarded Codex's sandbox refuses /bin/ps since codex-cli 0.163.
+        self.sessions = {agent: self.api("POST", "sessions", {"project": "hearth", "provider": agent, "mode": "full", "effort": "medium",
                                                               "request": f"agent-check-{agent}-{time.time_ns()}"})["session"]["id"]
                          for agent in AGENTS}
         for agent, session in self.sessions.items():
