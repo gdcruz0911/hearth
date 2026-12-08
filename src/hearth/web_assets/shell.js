@@ -137,7 +137,7 @@
   function attention(list) {
     $("attention-lead").textContent = list.length
       ? "The work that needs a decision or a look, in one place. Choose one to go to it."
-      : "All caught up: no task is waiting for you and no conversation's last reply failed.";
+      : "Nothing is waiting for you: no task needs an answer and no conversation's last reply failed.";
     refill($("attention-list"), list.map((item) => {
       const li = el("li");
       li.append(row(item, "inbox-row"));

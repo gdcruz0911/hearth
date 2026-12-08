@@ -334,28 +334,18 @@
 
   function turnView(turn) {
     const node = el("li", "convo-turn");
-    const clock = (value) => {
-      const at = window.Hearth.time(value);
-      return el("time", "", at ? at.toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) : "");
-    };
     const mine = el("div", "message mine");
-    const myHead = el("div", "message-head", "You");
-    myHead.append(clock(turn.started));
     const myBody = el("div");
-    myBody.append(myHead, el("p", "said-text", turn.message));
-    const me = el("span", "avatar you");
-    me.append(icon("user"));
-    mine.append(me, myBody);
+    myBody.append(el("div", "message-head", "You"), el("p", "said-text", turn.message));
+    mine.append(myBody);
     const reply = el("div", "message reply");
     const head = el("div", "message-head", agent(state.detail.provider));
-    head.append(clock(turn.started), el("small", "", "agent output"));
+    head.append(el("small", "", "agent output"));
     const items = el("ol", "reply-items");
     const foot = el("div", "turn-foot");
     const body = el("div");
     body.append(head, items, foot);
-    const avatar = el("span", "avatar agent");
-    avatar.append(icon("flame"));
-    reply.append(avatar, body);
+    reply.append(body);
     node.append(mine, reply);
     return { node, items, foot, turn, offset: 0, done: false, draft: null, tool: null, footKey: "", work: null, steps: 0, failed: 0 };
   }
@@ -573,7 +563,7 @@
     const took = turn.finished && window.Hearth.span(turn.started, turn.finished);
     const words = [took ? `Worked for ${took}` : turn.finished ? "Worked" : "Working", `${view.steps} step${view.steps === 1 ? "" : "s"}`];
     if (view.failed) words.push(`${view.failed} failed`);
-    view.work.firstElementChild.textContent = words.join(" · ");
+    view.work.firstElementChild.replaceChildren(el("span", "", words.join(" · ")), icon("chevron"));
     view.work.classList.toggle("error", view.failed > 0);
   }
 
