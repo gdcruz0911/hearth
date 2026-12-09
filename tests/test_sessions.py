@@ -24,7 +24,7 @@ from test_tasks import TaskTestCase, git
 # own session, as Codex runs its commands, that starts more in another), detach-wait (detach, and on SIGTERM waits for
 # that work to end), term-spawn (on SIGTERM starts work in its own session, then exits; -unmarked without the run's marker),
 # group-ignore (hang with a command in its group that ignores SIGTERM), chain (hang after starting a chained command through a
-# shell in its own group without the run's marker), or fail.
+# shell in its own group without the run's marker), or fail. FAKE_WAIT holds any of them before its first event until ~/.fake-go exists.
 FAKE = r'''
 import json, os, re, sys, time
 from pathlib import Path
@@ -48,6 +48,8 @@ scenario = os.environ.get("FAKE_SESSION", "reply")
 with open(Path.home() / ".fake-session-calls.jsonl", "a") as log:
     log.write(json.dumps({"argv": sys.argv[1:], "cwd": os.getcwd(), "prompt": prompt, "codex_home": os.environ.get("CODEX_HOME"),
                           "no_memory": os.environ.get("CLAUDE_CODE_DISABLE_AUTO_MEMORY")}) + "\n")
+while os.environ.get("FAKE_WAIT") and not (Path.home() / ".fake-go").exists():  # Any scenario, held open until the test says go.
+    time.sleep(0.05)
 def emit(event):
     print(json.dumps(event), flush=True)
 args = sys.argv[1:]
@@ -913,6 +915,182 @@ class SessionTests(SessionTestCase):
         self.assertIn("slots", str(full.exception))
 
 
+class QueueTests(SessionTestCase):
+    """One message queued while a turn runs starts after a turn that ended done, and is held, never dropped, otherwise."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        os.environ["FAKE_WAIT"] = "1"
+
+    def go(self) -> None:
+        (self.home / ".fake-go").touch()
+
+    def finished(self, session_id: str, count: int) -> dict:
+        for _ in range(200):
+            detail = sessions.detail(session_id)
+            if len(detail["turns"]) == count and detail["turns"][-1]["finished"]:
+                return detail
+            time.sleep(0.05)
+        self.fail(f"{count} turns did not finish.")
+
+    def test_a_queued_message_starts_once_after_a_done_turn_with_its_model_and_effort(self) -> None:
+        session_id = self.new()
+        sessions.send(session_id, "First", "send-0001")
+        sessions.queue(session_id, "Second", "send-0002", "other-model", "high")
+        again = sessions.queue(session_id, "Second", "send-0002", "other-model", "high")  # A retry.
+        self.assertEqual((again["queued"]["message"], again["queued"]["held"]), ("Second", None))
+        self.go()
+        detail = self.finished(session_id, 2)
+        sessions.queue(session_id, "Second", "send-0002")  # A retry after it started changes nothing.
+        time.sleep(0.3)
+
+        self.assertEqual([call["prompt"] for call in self.calls()], ["First", "Second"])
+        self.assertEqual((detail["turns"][1]["model"], detail["turns"][1]["effort"]), ("other-model", "high"))
+        self.assertIn("--resume", self.calls()[1]["argv"])
+        self.assertIsNone(sessions.detail(session_id)["queued"])
+
+    def test_queueing_again_replaces_the_message_and_unqueue_clears_it(self) -> None:
+        session_id = self.new()
+        sessions.send(session_id, "First", "send-0001")
+        sessions.queue(session_id, "Second", "send-0002")
+        self.assertEqual(sessions.queue(session_id, "Second, edited", "send-0003")["queued"]["message"], "Second, edited")
+        self.assertIsNone(sessions.unqueue(session_id)["queued"])
+        with self.assertRaises(sessions.SessionError) as nothing:
+            sessions.unqueue(session_id)
+        self.go()
+        self.finished(session_id, 1)
+        time.sleep(0.5)
+
+        self.assertEqual(nothing.exception.status, 409)
+        self.assertEqual(len(self.calls()), 1)
+
+    def test_queueing_with_no_turn_running_or_a_bad_message_is_refused(self) -> None:
+        session_id = self.new()
+        with self.assertRaises(sessions.SessionError) as idle:
+            sessions.queue(session_id, "Hi", "send-0001")
+        sessions.send(session_id, "First", "send-0002")
+        for message, send_id, effort in (("  ", "send-0003", None), ("Hi", "bad", None), ("Hi", "send-0004", "loud")):
+            with self.assertRaises(sessions.SessionError):
+                sessions.queue(session_id, message, send_id, None, effort)
+
+        self.assertEqual(idle.exception.status, 409)
+        self.assertIsNone(sessions.detail(session_id)["queued"])
+
+    def test_a_queued_message_is_held_after_a_failed_or_stopped_turn(self) -> None:
+        os.environ["FAKE_SESSION"] = "fail"
+        failed = self.new()
+        sessions.send(failed, "First", "send-0001")
+        sessions.queue(failed, "Second", "send-0002")
+        self.go()
+        self.finished(failed, 1)
+        os.environ["FAKE_SESSION"] = "hang"
+        stopped = self.new()
+        sessions.send(stopped, "First", "send-0003")
+        self.started(stopped)
+        sessions.queue(stopped, "Second", "send-0004")
+        sessions.stop(stopped, "01-session-claude")
+        time.sleep(0.5)
+
+        self.assertEqual(sessions.detail(failed)["queued"]["held"], "The last turn failed.")
+        self.assertEqual(sessions.detail(stopped)["queued"]["held"], "You stopped the last turn.")
+        self.assertEqual(len(self.calls()), 2)
+
+    def test_a_queued_send_that_is_refused_stays_held_with_why_and_send_now_starts_it(self) -> None:
+        session_id = self.new()
+        sessions.send(session_id, "First", "send-0001")
+        sessions.queue(session_id, "Second", "send-0002")
+        with mock.patch.object(tasks, "_busy", return_value=99):
+            self.go()
+            self.finished(session_id, 1)
+            for _ in range(100):
+                if (sessions.detail(session_id)["queued"] or {}).get("held"):
+                    break
+                time.sleep(0.05)
+        held = sessions.detail(session_id)["queued"]
+        self.assertIn("slots are in use", held["held"])
+        self.assertEqual((held["message"], held["send_id"]), ("Second", "send-0002"))
+
+        sessions.send(session_id, held["message"], held["send_id"])  # Send now.
+        self.finished(session_id, 2)
+        self.assertIsNone(sessions.detail(session_id)["queued"])
+        self.assertEqual([call["prompt"] for call in self.calls()], ["First", "Second"])
+
+    def test_a_queued_turn_whose_launch_is_refused_stays_held_under_a_new_id(self) -> None:
+        session_id = self.new()
+        sessions.send(session_id, "First", "send-0001")
+        sessions.queue(session_id, "Second", "send-0002")
+        with mock.patch.object(sessions, "_launch", side_effect=sessions.LaunchRefused("git_guard_too_large: too many.")):
+            self.go()
+            detail = self.finished(session_id, 2)
+
+        held = detail["queued"]
+        self.assertEqual((held["message"], held["held"], detail["turns"][1]["outcome"]), ("Second", "git_guard_too_large: too many.", "failed"))
+        self.assertNotEqual(held["send_id"], "send-0002")
+        self.assertRegex(held["send_id"], sessions.SEND_ID)
+
+    def test_a_turn_that_ends_while_quitting_starts_nothing(self) -> None:
+        session_id = self.new()
+        sessions.send(session_id, "First", "send-0001")
+        sessions.queue(session_id, "Second", "send-0002")
+        sessions._quitting = True  # As if stop_all has already looked when this turn ends done.
+        self.go()
+        self.finished(session_id, 1)
+        time.sleep(0.5)
+
+        self.assertEqual(sessions.detail(session_id)["queued"]["held"], "Hearth quit before it could start.")
+        self.assertEqual(len(self.calls()), 1)
+
+    def test_a_queued_start_that_loses_a_race_records_no_turn_and_says_why(self) -> None:
+        session_id = self.new()
+        sessions.send(session_id, "First", "send-0001")
+        sessions.queue(session_id, "Second", "send-0002")
+        with self.assertRaisesRegex(sessions.SessionError, "Another message started first"):
+            sessions.send(session_id, "Second", "send-0002", queued=True)  # As if the keeper's own send won.
+        sessions._quitting = True
+        with self.assertRaisesRegex(sessions.SessionError, "Hearth quit before it could start"):
+            sessions.send(session_id, "Second", "send-0002", queued=True)
+
+        runs = tasks._read(self.home / ".hearth/tasks" / session_id)["runs"]
+        self.assertEqual((len(runs), sessions.detail(session_id)["queued"]["send_id"]), (1, "send-0002"))
+
+    def test_a_queued_message_whose_launch_breaks_unexpectedly_is_kept(self) -> None:
+        session_id = self.new()
+        sessions.send(session_id, "First", "send-0001")
+        sessions.queue(session_id, "Second", "send-0002")
+        with mock.patch.object(sessions, "_launch", side_effect=KeyError("demo")):
+            self.go()
+            for _ in range(200):
+                if (sessions.detail(session_id)["queued"] or {}).get("held"):
+                    break
+                time.sleep(0.05)
+
+        self.assertEqual(sessions.detail(session_id)["queued"]["held"], "Hearth could not start it: 'demo'")
+
+    def test_a_send_while_quitting_launches_nothing(self) -> None:
+        session_id = self.new()
+        sessions._quitting = True
+        found = sessions.send(session_id, "First", "send-0001")
+
+        self.assertEqual(found["status"], "failed")
+        self.assertTrue(sessions.detail(session_id)["turns"][0]["error"].startswith("hearth_quitting:"))
+        self.assertEqual((self.calls(), sessions._active), ([], {}))
+
+    def test_recovery_holds_a_message_that_was_due_when_the_backend_went(self) -> None:
+        self.go()
+        session_id = self.new()
+        sessions.send(session_id, "First", "send-0001")
+        self.finished(session_id, 1)
+        task_dir = self.home / ".hearth/tasks" / session_id
+        task = tasks._read(task_dir)
+        task["queued"] = {"message": "Second", "send_id": "send-0002", "model": None, "effort": None, "at": tasks._now(), "held": None}
+        tasks._write(task_dir, task)
+
+        sessions.recover()
+
+        self.assertEqual(sessions.detail(session_id)["queued"]["held"], "Hearth restarted before it could start.")
+        self.assertEqual(len(self.calls()), 1)
+
+
 class FullSetupTests(SessionTestCase):
     """ADR-0049: a Claude conversation that edits runs with the keeper's own Claude setup."""
 
@@ -1538,15 +1716,48 @@ class HostCheckTests(SessionTestCase):
 
     def test_a_check_due_after_quitting_has_begun_never_starts(self) -> None:
         self.project("touch started-anyway")
-        os.environ["FAKE_SESSION"] = "edit"
+        os.environ.update(FAKE_SESSION="edit", FAKE_WAIT="1")
         session_id = self.new("codex")
-        sessions._quitting = True  # As if stop_all has already looked when this turn ends.
         sessions.send(session_id, "Change it", "send-0001")
+        sessions._quitting = True  # As if stop_all has already looked when this turn ends.
+        (self.home / ".fake-go").touch()
         record = self.check_record(session_id)
 
         self.assertEqual((record["outcome"], record["stopped_by"], record["pid"]), ("cancelled", "quit", None))
         self.assertFalse((Path(tasks._read(self.home / ".hearth/tasks" / session_id)["worktree"]) / "started-anyway").exists())
         self.assertEqual(sessions._active, {})
+
+    def test_a_queued_message_starts_only_after_the_check_and_opens_with_its_result(self) -> None:
+        self.project("sleep 0.5; echo check-ran")
+        os.environ.update(FAKE_SESSION="edit", FAKE_WAIT="1")
+        session_id = self.new("codex")
+        sessions.send(session_id, "Change it", "send-0001")
+        sessions.queue(session_id, "Then this", "send-0002")
+        (self.home / ".fake-go").touch()
+        for _ in range(200):
+            runs = tasks._read(self.home / ".hearth/tasks" / session_id)["runs"]
+            if len(runs) >= 3 and runs[2].get("finished"):
+                break
+            time.sleep(0.05)
+
+        self.assertEqual([run["role"] for run in runs[:3]], ["session", sessions.CHECK, "session"])
+        self.assertLessEqual(runs[1]["finished"], runs[2]["started"])
+        self.assertTrue(self.calls()[1]["prompt"].startswith("[Hearth] After your last turn"), self.calls()[1]["prompt"])
+        self.assertTrue(self.calls()[1]["prompt"].endswith("\n\nThen this"))
+        self.assertIsNone(sessions.detail(session_id)["queued"])
+
+    def test_a_queued_message_is_held_when_the_check_is_stopped(self) -> None:
+        self.project("sleep 60")
+        os.environ["FAKE_SESSION"] = "edit"
+        session_id = self.new("codex")
+        sessions.send(session_id, "Change it", "send-0001")
+        record = self.check_record(session_id, finished=False)
+        sessions.queue(session_id, "Then this", "send-0002")
+        sessions.stop(session_id, record["dir"])
+        time.sleep(0.5)
+
+        self.assertEqual(sessions.detail(session_id)["queued"]["held"], "You stopped the check after the last turn.")
+        self.assertEqual(len(self.calls()), 1)
 
     def test_recovery_ends_a_check_left_by_a_crashed_backend(self) -> None:
         session_id = self.new("codex")

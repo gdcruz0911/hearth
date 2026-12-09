@@ -610,7 +610,7 @@ async function api(path, body) {
   });
   const data = await response.json();
   if (response.status === 401) throw new Error(SESSION_LOST);
-  if (!response.ok) throw new Error(data.error || "Hearth could not complete that.");
+  if (!response.ok) throw Object.assign(new Error(data.error || "Hearth could not complete that."), { status: response.status });
   return data;
 }
 

@@ -203,11 +203,13 @@ def _apply_choice(task: dict, model: str | None, effort: str | None) -> None:
                                                     settings["effort"] if effort is None else effort)
 
 
-def send(session_id: str, message: str, send_id: str, draft_at: int | None = None, model: str | None = None, effort: str | None = None) -> dict:
+def send(session_id: str, message: str, send_id: str, draft_at: int | None = None, model: str | None = None, effort: str | None = None,
+         queued: bool = False) -> dict:
     """Start a turn with the keeper's message; the same send ID, retried, returns that turn instead of sending again.
 
     `draft_at` is the draft version the message came from: a started turn clears that draft, and no older save brings it back.
     `model` and `effort` are what the message box showed: they start with this message and stay for the next ones.
+    `queued` is Hearth starting the queued message itself, which sends nothing if the keeper cancelled it meanwhile.
     """
     if not SEND_ID.match(send_id or ""):
         raise SessionError("A send needs a request ID.")
@@ -220,6 +222,11 @@ def send(session_id: str, message: str, send_id: str, draft_at: int | None = Non
         repeat = next((run for run in task["runs"] if run.get("send_id") == send_id), None)
         if repeat is not None:
             return summary(task)  # Recorded already, in whatever state it is in, including interrupted: never relaunched.
+        waiting = task.get("queued") or {}
+        if queued and waiting.get("send_id") != send_id:
+            return summary(task)
+        if queued and (_quitting or (task["runs"] and not task["runs"][-1].get("finished"))):  # Held with why, no turn recorded.
+            raise SessionError("Hearth quit before it could start." if _quitting else "Another message started first.")
         if task["runs"] and not task["runs"][-1].get("finished"):
             if task["runs"][-1]["role"] == CHECK:
                 raise SessionError("Hearth is still running the project's check after the last turn. Next: wait for it, or stop it.", 409)
@@ -264,14 +271,16 @@ def send(session_id: str, message: str, send_id: str, draft_at: int | None = Non
         except (OSError, LaunchRefused) as exc:
             record.update(finished=tasks._now(), outcome="failed",
                           error=str(exc) if isinstance(exc, LaunchRefused) else f"The {settings['provider']} command could not start: {exc}")
+            if waiting.get("send_id") == send_id:  # Held again under a new ID, since this one now names the failed turn.
+                task["queued"] = {**waiting, "send_id": os.urandom(16).hex(), "held": record["error"]}
             task["status"] = "done"
             tasks._write(task_dir, task)
             return summary(task)
-        with _active_lock:
-            _active[session_id] = process  # Tracked before anything else can fail, so quitting always finds and stops it.
         try:
             # The backend that owns the turn: another backend on the same home must not take it for a crash's leftover.
             record.update(pid=process.pid, pid_identity=tasks._identity(process.pid), owner=os.getpid(), owner_identity=tasks._identity(os.getpid()))
+            if waiting.get("send_id") == send_id:  # The queued message, started by Hearth or by Send now; kept until it launched.
+                del task["queued"]
             tasks._write(task_dir, task)
         finally:
             # Settles the turn even if that write failed, in this conversation's folder, found now rather than when the turn ends.
@@ -287,6 +296,83 @@ def send(session_id: str, message: str, send_id: str, draft_at: int | None = Non
         except OSError:
             pass  # The turn runs and is tracked either way.
     return {**summary(task), "draft_cleared": cleared}
+
+
+def queue(session_id: str, message: str, send_id: str, model: str | None = None, effort: str | None = None) -> dict:
+    """Keep one message to start once the running turn, and the check after it, end done; queueing again replaces it.
+    With no turn running it is refused, and the page sends the message instead."""
+    if not SEND_ID.match(send_id or ""):
+        raise SessionError("A send needs a request ID.")
+    message = (message or "").strip()
+    if not message or len(message) > MESSAGE_LIMIT:
+        raise SessionError(f"Write a message of up to {MESSAGE_LIMIT} characters.")
+    task_dir = _dir(session_id)
+    with tasks._task_lock(task_dir):
+        task = tasks._read(task_dir)
+        if (task.get("queued") or {}).get("send_id") == send_id or any(run.get("send_id") == send_id for run in task["runs"]):
+            return summary(task)  # A retry: queued already, or started.
+        if not task["runs"] or task["runs"][-1].get("finished"):
+            raise SessionError("No turn is running. Next: send it.", 409)
+        settings = task["session"]
+        _choice(task["project"], settings["provider"], settings["model"] if model is None else model,
+                settings["effort"] if effort is None else effort)  # Refused now, not when it is due.
+        task["queued"] = {"message": message, "send_id": send_id, "model": model, "effort": effort, "at": tasks._now(), "held": None}
+        tasks._write(task_dir, task)
+        return summary(task)
+
+
+def unqueue(session_id: str) -> dict:
+    """Cancel the queued or held message, before it starts."""
+    task_dir = _dir(session_id)
+    with tasks._task_lock(task_dir):
+        task = tasks._read(task_dir)
+        if not task.pop("queued", None):
+            raise SessionError("Nothing is queued: it has started, or was cancelled.", 409)
+        tasks._write(task_dir, task)
+        return summary(task)
+
+
+def _release_queued(task: dict) -> None:
+    """Once the conversation's work has ended, start its queued message, or hold it with why; called in the settle's lock.
+    It starts after a turn that ended done and, when one ran, a check that reached an exit code; anything stopped holds it."""
+    waiting, last = task.get("queued"), task["runs"][-1]
+    if not waiting or waiting.get("held") or not last.get("finished"):
+        return  # Nothing to start, the keeper's to send, or a check still running, whose own settle decides.
+    turn = next(run for run in reversed(task["runs"]) if run["role"] != CHECK)
+    stopped = {"keeper": "You stopped", "quit": "Hearth quit during", "timeout": "Hearth stopped, as it ran too long,"}
+    if last["role"] == CHECK and (last["outcome"] not in ("done", "failed") or last.get("exit_code") is None):
+        waiting["held"] = last.get("error") or f"{stopped.get(last.get('stopped_by'), 'Hearth lost')} the check after the last turn."
+    elif turn["outcome"] == "cancelled":
+        waiting["held"] = f"{stopped.get(turn.get('stopped_by'), 'Something stopped')} the last turn."
+    elif turn["outcome"] != "done":
+        waiting["held"] = f"The last turn {'failed' if turn['outcome'] == 'failed' else 'was interrupted'}."
+    else:
+        # Its own thread, which waits for this conversation's lock: send() takes it, after this settle is written.
+        threading.Thread(target=_start_queued, args=(task["id"], waiting["send_id"]), daemon=True).start()
+
+
+def _start_queued(session_id: str, send_id: str) -> None:
+    try:
+        if _quitting:  # The common case of quitting; _launch refuses the rest in the same step that stop_all looks.
+            raise SessionError("Hearth quit before it could start.")
+        waiting = tasks._read(_dir(session_id)).get("queued") or {}
+        if waiting.get("send_id") == send_id:
+            send(session_id, waiting["message"], send_id, None, waiting.get("model"), waiting.get("effort"), queued=True)
+    except Exception as exc:  # noqa: BLE001 - whatever stops it, the message stays, held with why.
+        _hold(session_id, send_id, str(exc) if isinstance(exc, SessionError) else f"Hearth could not start it: {exc}")
+
+
+def _hold(session_id: str, send_id: str, reason: str) -> None:
+    try:
+        task_dir = _dir(session_id)
+        with tasks._task_lock(task_dir):
+            task = tasks._read(task_dir)
+            waiting = task.get("queued") or {}
+            if waiting.get("send_id") == send_id and not waiting.get("held"):
+                waiting["held"] = reason
+                tasks._write(task_dir, task)
+    except (OSError, ValueError, KeyError, SessionError):
+        pass  # The conversation is gone, so there is nothing left to hold it in.
 
 
 def stop(session_id: str, run: str) -> dict:
@@ -343,6 +429,8 @@ def recover() -> None:
         last = task["runs"][-1] if task["runs"] else {}
         if last and not last.get("finished") and not _owned_elsewhere(last):
             _settle(tasks._home() / "tasks" / task["id"])
+        elif last.get("finished") and task.get("queued") and not task["queued"].get("held"):  # Due when the backend went.
+            _hold(task["id"], task["queued"]["send_id"], "Hearth restarted before it could start.")
 
 
 def _owned_elsewhere(record: dict) -> bool:
@@ -514,7 +602,7 @@ def summary(task: dict, turns: bool = False) -> dict:
              "provider": task["session"]["provider"], "mode": task["session"]["mode"], "model": task["session"]["model"],
              "effort": task["session"]["effort"], "resumable": bool(task["session"]["cli_session"]), "turn_count": len(replies),
              "updated": (last or {}).get("finished") or (last or {}).get("started") or task["created"], "worktree": task["worktree"],
-             "pr": (task.get("pr") or {}).get("url")}
+             "pr": (task.get("pr") or {}).get("url"), "queued": task.get("queued")}
     if turns:
         if found["mode"] == "full":
             check = None
@@ -590,8 +678,12 @@ def _launch(task: dict, task_dir: Path, record: dict, message: str, instructions
     if settings["provider"] == "codex":
         env["CODEX_HOME"] = str(tasks._codex_home(task_dir))
     try:
-        process = subprocess.Popen(argv, cwd=task["worktree"], stdin=subprocess.PIPE, stdout=subprocess.PIPE if full else events,
-                                   stderr=errors, text=True, encoding="utf-8", errors="replace", start_new_session=True, env=env)
+        with _active_lock:  # One step with stop_all's look, so no turn starts that quitting has already passed.
+            if _quitting:
+                raise LaunchRefused("hearth_quitting: Hearth was quitting, so it started nothing. Next: send again.")
+            process = subprocess.Popen(argv, cwd=task["worktree"], stdin=subprocess.PIPE, stdout=subprocess.PIPE if full else events,
+                                       stderr=errors, text=True, encoding="utf-8", errors="replace", start_new_session=True, env=env)
+            _active[task["id"]] = process  # Tracked before anything else can fail, so quitting always finds and stops it.
     finally:
         events.close()
         errors.close()
@@ -887,6 +979,7 @@ def _settle(task_dir: Path, exit_code: int | None = None) -> None:
             outcome = "cancelled" if record.get("stopping") else "interrupted" if not owned else "done" if exit_code == 0 else "failed"
             record.update(finished=tasks._now(), exit_code=exit_code, outcome=outcome, stopped_by=record.pop("stopping", None))
             task["status"] = "done"
+            _release_queued(task)
             tasks._write(task_dir, task)
             return
         run_dir = task_dir / "runs" / record["dir"]
@@ -926,6 +1019,7 @@ def _settle(task_dir: Path, exit_code: int | None = None) -> None:
         after = _fingerprint(task) if check else None
         if check and (after is None or after != record["fingerprint"]):  # When Git cannot say, the check runs.
             _start_check(task, task_dir, check)  # Recorded as running in this same lock, so no send slips in before it.
+        _release_queued(task)  # After the check, if one is running; now, if it finished as it was started.
         tasks._write(task_dir, task)
 
 
