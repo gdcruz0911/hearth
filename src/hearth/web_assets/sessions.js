@@ -5,7 +5,7 @@
   const $ = (id) => document.getElementById(id);
   const AGENTS = { claude: "Claude Code", codex: "Codex" };
   const state = { visible: false, selected: null, options: null, sessions: [], detail: null, turns: new Map(), sending: null, timer: 0, said: "",
-                  drafts: new Map(), saving: new Set(), seq: 0, places: new Map(), place: null, changesKey: "", formProject: null };
+                  drafts: new Map(), saving: new Set(), seq: 0, places: new Map(), place: null, changesKey: "", formProject: null, askKey: "" };
 
   function say(text) {
     // One polite live region for the conversation's state, announced only when it changes.
@@ -350,32 +350,50 @@
     return { node, items, foot, turn, offset: 0, done: false, draft: null, tool: null, footKey: "", work: null, steps: 0, failed: 0 };
   }
 
-  // ADR-0045: a command Claude asked to run. A pending one waits for Allow once or Deny; the others say what was decided.
+  // ADR-0045: a command Claude asked to run. Decided ones say what was decided, in the turn;
+  // a pending one docks above the message box (dock()) and waits for Allow once or Deny.
   function approvalViews(turn) {
     const said = { allowed: "You allowed", denied: "You declined", expired: "Nobody answered in time, so Hearth refused",
       cancelled: "Never answered, because the reply ended:", refused: "Hearth refused without asking:" };
-    return (turn.approvals || []).map((entry) => {
-      if (entry.decision) {
-        const note = el("p", "turn-note", `${said[entry.decision] || entry.decision} `);
-        note.append(el("code", "", entry.command || entry.reason || entry.tool));
-        if (entry.command && entry.reason) note.append(` ${entry.reason}`);
-        return note;
-      }
-      const box = el("div", "approval");
-      box.append(el("p", "approval-title", `${agent(state.detail.provider)} asks to run a command`), el("pre", "approval-command", entry.command));
-      if (entry.description) box.append(el("p", "turn-note", entry.description));
-      box.append(el("p", "turn-note", `It runs in ${state.detail.worktree}, inside Claude Code's sandbox: no network, none of your `
-        + "sign-ins, and no writes outside this folder. Allowing covers this one command. Unanswered, it is refused after 10 minutes."));
-      const row = el("div", "approval-actions");
-      for (const [label, allow, style] of [["Allow once", true, "btn small primary"], ["Deny", false, "btn small"]]) {
-        const button = el("button", style, label);
-        button.type = "button";
-        button.addEventListener("click", () => answer(entry.request_id, allow, row));
-        row.append(button);
-      }
-      box.append(row);
-      return box;
+    return (turn.approvals || []).filter((entry) => entry.decision).map((entry) => {
+      const note = el("p", "turn-note", `${said[entry.decision] || entry.decision} `);
+      note.append(el("code", "", entry.command || entry.reason || entry.tool));
+      if (entry.command && entry.reason) note.append(` ${entry.reason}`);
+      return note;
     });
+  }
+
+  function approvalBox(entry) {
+    const box = el("div", "approval");
+    box.append(el("p", "approval-title", `${agent(state.detail.provider)} asks to run a command`), el("pre", "approval-command", entry.command));
+    if (entry.description) box.append(el("p", "turn-note", entry.description));
+    box.append(el("p", "turn-note", `It runs in ${state.detail.worktree}, inside Claude Code's sandbox: no network, none of your `
+      + "sign-ins, and no writes outside this folder. Allowing covers this one command. Unanswered, it is refused after 10 minutes."));
+    const row = el("div", "approval-actions");
+    for (const [label, allow, style] of [["Allow once", true, "btn small primary"], ["Deny", false, "btn small"]]) {
+      const button = el("button", style, label);
+      button.type = "button";
+      button.addEventListener("click", () => answer(entry.request_id, allow, row));
+      row.append(button);
+    }
+    box.append(row);
+    return box;
+  }
+
+  // Shows the running turn's pending approvals docked on the message box; rebuilt only when they change. Returns how many wait.
+  function dock() {
+    const turn = running();
+    const pending = ((turn && turn.approvals) || []).filter((entry) => !entry.decision);
+    const key = `${state.selected}:${pending.map((entry) => entry.request_id).join(",")}`;
+    if (key !== state.askKey) {
+      state.askKey = key;
+      const inner = el("div", "ask-inner");
+      inner.append(...pending.map(approvalBox));
+      $("convo-ask").replaceChildren(inner);
+      $("convo-ask").classList.toggle("open", pending.length > 0);
+      $("convo-ask").inert = !pending.length;
+    }
+    return pending.length;
   }
 
   async function answer(request, allow, row) {
@@ -649,9 +667,72 @@
     if (atBottom) scroller.scrollTop = scroller.scrollHeight;
   }
 
+  // While an agent works, thin wisps and a few sparks rise off the message box's top corners (UI-5: running work only).
+  // The loop runs only while working or while sparks are still fading, and never with reduced motion.
+  const fire = { on: false, parts: [], frame: 0, last: 0, wisps: 0, sparks: 0 };
+  const FLAME = [[255, 214, 110], [255, 154, 31], [232, 70, 28]];
+  function flameAt(t) {
+    const k = Math.min(1, t) * 2, i = Math.min(1, Math.floor(k)), f = k - i, a = FLAME[i], b = FLAME[i + 1];
+    return a.map((v, j) => Math.round(v + (b[j] - v) * f)).join(", ");
+  }
+  function sparks(on) {
+    fire.on = on && !matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (fire.on && !fire.frame) { fire.last = performance.now(); fire.frame = requestAnimationFrame(burn); }
+  }
+  function burn(now) {
+    const canvas = $("convo-sparks"), ctx = canvas.getContext("2d");
+    const dpr = devicePixelRatio || 1, w = canvas.clientWidth, h = canvas.clientHeight;
+    if (canvas.width !== Math.round(w * dpr)) { canvas.width = Math.round(w * dpr); canvas.height = Math.round(h * dpr); }
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, w, h);
+    const dt = Math.min(0.05, (now - fire.last) / 1000);
+    fire.last = now;
+    if (fire.on && w) {
+      fire.wisps += dt * 4; fire.sparks += dt * 6;
+      for (; fire.wisps >= 1; fire.wisps--) fire.parts.push(ember(true, w, h));
+      for (; fire.sparks >= 1; fire.sparks--) fire.parts.push(ember(false, w, h));
+    }
+    ctx.globalCompositeOperation = "lighter";
+    ctx.lineCap = "round";
+    fire.parts = fire.parts.filter((p) => (p.life += dt) < p.ttl);
+    for (const p of fire.parts) {
+      p.phase += dt * p.freq * 6.283;
+      p.x += (p.vx + Math.cos(p.phase) * p.sway) * dt;
+      p.y += p.vy * dt;
+      p.vy *= p.wisp ? 0.992 : 0.996;
+      p.trail.push(p.x, p.y);
+      if (p.trail.length > (p.wisp ? 96 : 14)) p.trail.splice(0, 2);
+      const t = p.life / p.ttl, fade = t < 0.12 ? t / 0.12 : 1 - (t - 0.12) / 0.88;
+      const rgb = flameAt(t * (p.wisp ? 1.1 : 0.9)), peak = p.wisp ? 0.5 : 0.95, n = p.trail.length / 2;
+      for (let j = 1; j < n; j++) {  // Each trail thins and fades toward its tail.
+        const u = j / (n - 1);
+        ctx.strokeStyle = `rgba(${rgb}, ${peak * fade * u})`;
+        ctx.lineWidth = p.width * (0.25 + 0.75 * u) * (1 - t * 0.4);
+        ctx.beginPath();
+        ctx.moveTo(p.trail[j * 2 - 2], p.trail[j * 2 - 1]);
+        ctx.lineTo(p.trail[j * 2], p.trail[j * 2 + 1]);
+        ctx.stroke();
+      }
+    }
+    fire.frame = fire.on || fire.parts.length ? requestAnimationFrame(burn) : 0;
+  }
+  // Mostly from near the corners, some from anywhere along the top edge.
+  function ember(wisp, w, h) {
+    const corner = Math.random() < (wisp ? 0.55 : 0.75);
+    const x = corner ? (Math.random() < 0.5 ? 16 + Math.random() * 70 : w - 16 - Math.random() * 70) : 40 + Math.random() * Math.max(0, w - 80);
+    return { wisp, x, y: h - 4, trail: [], vx: (Math.random() - 0.5) * (wisp ? 6 : 12), vy: -(wisp ? 34 + Math.random() * 22 : 26 + Math.random() * 30),
+      sway: wisp ? 14 + Math.random() * 14 : 6, freq: wisp ? 1.6 + Math.random() * 1.4 : 3, life: 0,
+      ttl: wisp ? 1.6 + Math.random() * 1.2 : 1.2 + Math.random() * 1.2, width: wisp ? 1.8 + Math.random() * 1.6 : 1 + Math.random() * 0.8, phase: Math.random() * 6.283 };
+  }
+
   function composer() {
     const turn = running();
     const busy = Boolean(turn) || Boolean(state.sending);
+    const status = state.detail && state.detail.status;
+    const fire = dock() ? "asks" : busy ? "working" : status === "cancelled" ? "ash"
+      : status === "failed" || status === "interrupted" ? "failed" : "idle";
+    $("convo-composer").dataset.fire = fire;
+    sparks(fire === "working");
     $("convo-send").disabled = busy || !$("convo-message").value.trim();
     $("convo-send").setAttribute("aria-label", state.sending ? "Sending…" : state.detail ? `Send to ${agent(state.detail.provider)}` : "Send");
     $("convo-send").title = $("convo-send").getAttribute("aria-label");

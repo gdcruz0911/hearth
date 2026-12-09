@@ -105,6 +105,9 @@
                 <div id="convo-changes-card" class="changes-card" hidden><span id="convo-changes-line"></span><a id="convo-pr" class="btn small" target="_blank" rel="noopener" hidden>View PR</a><button id="convo-changes-open" class="btn small" type="button">Open changes</button><button id="convo-publish" class="btn small" type="button">Commit and open PR</button></div>
               </div>
               <div class="composer-wrap">
+                <div class="composer-dock">
+                <canvas id="convo-sparks" class="sparks" aria-hidden="true"></canvas>
+                <div id="convo-ask" class="ask-dock" aria-live="polite" inert></div>
                 <form id="convo-composer" class="composer">
                   <label for="convo-message" class="visually-hidden">Message</label>
                   <textarea id="convo-message" rows="2"></textarea>
@@ -121,6 +124,7 @@
                     <button id="convo-send" class="send" type="submit" aria-label="Send" disabled><svg><use href="#i-arrow"/></svg></button>
                   </div>
                 </form>
+                </div>
                 <p id="convo-hint" class="composer-hint"></p>
                 <p id="convo-usage-warning" class="composer-hint usage-warning" role="status" hidden></p>
                 <p id="convo-usage" class="composer-hint usage-line"></p>
