@@ -151,8 +151,8 @@ function openWindow(): void {
 function stoppedPage(reason: string): string {
   const escaped = reason.replace(/[&<>"]/g, (character) => `&#${character.charCodeAt(0)};`);
   const html = `<!doctype html><meta charset=utf-8><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">`
-    + "<style>:root{--bg:#17191d;--text:#ebecef;--muted:#969da9;--ember:#f2a26e;color-scheme:dark}"
-    + "@media (prefers-color-scheme:light){:root{--bg:#f7f8fa;--text:#222b3c;--muted:#677184;--ember:#a8481c;color-scheme:light}}"
+    + "<style>:root{--bg:#171310;--text:#e8e4dc;--muted:#a39e93;--ember:#ff9a1f;color-scheme:dark}"
+    + "@media (prefers-color-scheme:light){:root{--bg:#f6f3ed;--text:#302a22;--muted:#665f56;--ember:#9a4a00;color-scheme:light}}"
     + "body{margin:0;padding:3rem;background:var(--bg);color:var(--text);font:15px -apple-system,BlinkMacSystemFont,sans-serif}"
     + "h1{color:var(--ember);font-size:20px;margin:0 0 12px}p{max-width:46rem;line-height:1.5;white-space:pre-wrap}</style>"
     + `<title>Hearth</title><h1>Hearth</h1><p>${escaped}</p>`;

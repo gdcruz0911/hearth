@@ -714,6 +714,7 @@
         ctx.stroke();
       }
     }
+    if (!state.visible || !w) { fire.parts = []; fire.frame = 0; return; }  // Hidden: stop; composer() restarts it when shown.
     fire.frame = fire.on || fire.parts.length ? requestAnimationFrame(burn) : 0;
   }
   // Mostly from near the corners, some from anywhere along the top edge.

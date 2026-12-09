@@ -1,5 +1,6 @@
-/* Tokens and meanings come from docs/standards/design.md (UI-2): warm surfaces from the selected workbench prototype, flame accents
-   chosen 2026-12-08; contrast computed there. --flame-core and --flame-deep only tint fire effects and never carry text. */
+/* One meaning per color (UI-2): warm surfaces from the selected workbench prototype; flame accents, gold for needs-you and blue for
+   stale chosen 2026-12-08. Every text color reaches 4.5:1 on --bg, --panel, --soft and --hover in both themes (lowest: light --ember
+   on --hover, 4.89:1). --flame-core and --flame-deep only tint fire effects and never carry text. */
 :root {
   --bg: #171310; --side: #171310; --panel: #1e1a16; --soft: #28231f; --hover: #322d28; --line: #36302b;
   --text: #e8e4dc; --text-2: #c6c1b8; --muted: #a39e93; --ember: #ff9a1f; --attention: #ffcf5c;
