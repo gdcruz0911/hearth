@@ -5,7 +5,7 @@
   const $ = (id) => document.getElementById(id);
   const AGENTS = { claude: "Claude Code", codex: "Codex" };
   const state = { visible: false, selected: null, options: null, sessions: [], detail: null, turns: new Map(), sending: null, timer: 0, said: "",
-                  drafts: new Map(), saving: new Set(), seq: 0, places: new Map(), place: null, changesKey: "", formProject: null, askKey: "",
+                  drafts: new Map(), saving: new Set(), seq: 0, places: new Map(), place: null, changesKey: "", fresh: null, askKey: "",
                   choice: { model: "", effort: "medium" } };
 
   function say(text) {
@@ -37,7 +37,7 @@
   function renderList() {
     // The other conversations in this one's project, as compact tabs; the sidebar (shell.js) lists them all.
     const tabs = $("convo-tabs");
-    const project = state.detail ? state.detail.project : null;
+    const project = state.detail ? state.detail.project : freshShown() ? state.fresh.project : null;
     const mine = state.sessions.filter((item) => item.project === project);
     tabs.replaceChildren(...mine.map((item) => {
       const tab = el("a", "convo-tab");
@@ -52,199 +52,289 @@
     tabs.append(add);
   }
 
-  // ---------- the new-conversation form ----------
+  // ---------- a new conversation: the message box, with no form ----------
+  // A new conversation is the message box with three choices on it: the project, what the agent may do, and the model, whose
+  // menu offers every agent the project allows. The first message creates the conversation and sends, in one step.
 
-  function showForm() {
-    // As in Claude's and Codex's own apps, a new conversation starts where the keeper just was: the conversation they were
-    // viewing, or else the latest one. Never a pick left from an earlier form, which sent two proof conversations astray.
-    if ($("convo-form").hidden) {  // Only when the form opens: a second route to it while open keeps what it shows.
+  const ACCESS = {
+    full: ["Full access", "Runs any command, without asking"],
+    edit: ["Guarded", "Claude asks before a command; Codex stays in its sandbox"],
+    read: ["Read only", "Reads and answers; changes no file"],
+  };
+
+  function provider() {
+    return state.detail ? state.detail.provider : freshShown() ? state.fresh.provider : null;
+  }
+
+  const freshShown = () => Boolean(state.fresh) && $("convo-pane").classList.contains("fresh");
+
+  function freshView(on) {
+    // The choices replace the conversation's fixed access label while it is new.
+    $("convo-pane").classList.toggle("fresh", on);
+    $("convo-mode").hidden = on;
+    $("convo-project-pick").hidden = !on;
+    $("convo-access-pick").hidden = !on;
+  }
+
+  function showFresh() {
+    // As in Claude's and Codex's own apps, it starts where the keeper just was: the conversation they were viewing, else the
+    // latest. Only on arriving: a second route here keeps the choices shown. What was typed stays until it is sent.
+    if (!state.fresh || state.selected) {
       const from = state.sessions.find((item) => item.id === state.selected);
-      state.formProject = from ? from.project : null;
+      state.fresh = { project: from ? from.project : null, provider: null, mode: "full", request: requestId(), text: state.fresh?.text || "" };
     }
     select(null);
-    $("convo-pane").hidden = true;
-    $("convo-form").hidden = false;
-    fillForm();
+    $("convo-pane").hidden = false;
+    freshView(true);
+    $("convo-message").value = state.fresh.text;
+    fillFresh();
+    $("convo-message").focus();
+  }
+
+  function fillFresh() {
+    // From the listing's options, which may arrive after the page opens; a choice they no longer allow moves to one they do.
+    const fresh = state.fresh;
+    const projects = (state.options || {}).projects || {};
+    const names = Object.keys(projects);
+    if (!names.includes(fresh.project)) fresh.project = names.includes((state.sessions[0] || {}).project) ? state.sessions[0].project : names[0] || null;
+    const allowed = fresh.project ? projects[fresh.project].providers : [];
+    if (!allowed.includes(fresh.provider)) {
+      fresh.provider = allowed[0] || null;
+      state.choice = { model: (fresh.provider && projects[fresh.project].models[fresh.provider]) || "", effort: "medium" };
+    }
+    $("convo-project-name").textContent = fresh.project || "";
+    $("convo-title").textContent = "New conversation";
+    $("convo-badge").replaceChildren();
+    $("convo-project-pick").replaceChildren(icon("folder"), el("span", "", fresh.project || "No project"), icon("chevron"));
+    $("convo-access-pick").replaceChildren(icon("shield"), el("span", "", ACCESS[fresh.mode][0]), icon("chevron"));
+    const problem = !state.options ? ""
+      : !names.length ? "No projects yet. Next: add one to ~/.hearth/projects.json."
+      : !allowed.length ? `${fresh.project} allows neither Claude Code nor Codex. Next: add one to its providers in ~/.hearth/projects.json.` : "";
+    const error = $("convo-send-error");
+    if (problem) Object.assign(error, { hidden: false, textContent: problem });
+    else if (fresh.problem && error.textContent === fresh.problem) error.hidden = true;
+    fresh.problem = problem;
     renderList();
-    $("convo-project").focus();
+    renderPick();
+    composer();
   }
 
-  function fillForm() {
-    const options = state.options || { projects: {}, efforts: [] };
-    const select = $("convo-project");
-    const names = Object.keys(options.projects);
-    const want = state.formProject || (state.sessions[0] || {}).project;
-    select.replaceChildren(...names.map((name) => { const o = el("option", "", name); o.value = name; return o; }));
-    if (names.includes(want)) select.value = want;
-    $("convo-form-error").hidden = names.length > 0;
-    if (!names.length) {
-      $("convo-form-error").textContent = "No projects yet. Next: add one to ~/.hearth/projects.json, then reopen this form.";
+  function changeFresh(change) {
+    // Another choice is another conversation: a new request ID, so a retry never returns one made with the old choices.
+    change(state.fresh);
+    state.fresh.request = requestId();
+    fillFresh();
+  }
+
+  async function begin() {
+    // Hearth creates the conversation with the choices shown, then the message goes like any other. Both requests carry IDs, so
+    // Send after an answer that never arrived makes one conversation and one turn.
+    const fresh = state.fresh;
+    const message = $("convo-message").value.trim();
+    if (!message || state.sending || !fresh.provider) return;
+    state.sending = { creating: true };
+    composer();
+    say(`Starting a conversation with ${agent(fresh.provider)}.`);
+    const error = $("convo-send-error");
+    try {
+      const { session } = await api("sessions", { project: fresh.project, provider: fresh.provider, mode: fresh.mode,
+                                                  model: state.choice.model, effort: state.choice.effort, request: fresh.request });
+      state.sending = null;
+      // The message waits in the new conversation's draft, so it is never lost if the keeper left while it was created.
+      state.drafts.set(session.id, { text: message, at: version(), saved: 0, timer: 0 });
+      const here = state.fresh === fresh && freshShown();
+      state.fresh = null;
+      if (!here) return void saveDraft(session.id);
+      select(session.id);
+      window.location.hash = `#/sessions/${encodeURIComponent(session.id)}`;
+      await tick();
+      if (state.selected === session.id && state.detail) await send();
+    } catch (failure) {
+      state.sending = null;
+      if (state.fresh === fresh && freshShown()) {
+        error.hidden = false;
+        error.textContent = failure instanceof TypeError ? "Hearth did not answer. Your message is kept; Send retries it without starting two conversations."
+          : failure.message;
+      }
+      composer();
     }
-    $("convo-start").disabled = !names.length;
-    fillAgents();
   }
 
-  function fillAgents() {
-    const options = state.options || { projects: {} };
-    const project = options.projects[$("convo-project").value] || { providers: [], models: {} };
-    const box = $("convo-agents");
-    const was = (box.querySelector("input:checked") || {}).value;
-    box.replaceChildren(...Object.keys(AGENTS).map((provider) => {
-      const offered = project.providers.includes(provider);
-      const label = el("label", `choice${offered ? "" : " off"}`);
-      const input = el("input");
-      Object.assign(input, { type: "radio", name: "convo-agent", value: provider, disabled: !offered });
-      label.append(input, el("span", "", agent(provider)));
-      if (!offered) label.append(el("span", "choice-note", "not allowed for this project"));
-      return label;
-    }));
-    const pick = project.providers.includes(was) ? was : project.providers[0];
-    if (pick) box.querySelector(`input[value="${pick}"]`).checked = true;
-    $("convo-start").disabled = !pick;
-    if (!pick && $("convo-project").value) {
-      $("convo-form-error").hidden = false;
-      $("convo-form-error").textContent = "This project allows neither Claude Code nor Codex. Next: add one to its providers in ~/.hearth/projects.json.";
-    }
-    fillModel();
-  }
+  // ---------- the menus under the message box ----------
+  // The model menu lists a conversation's own agent's models, or every agent a new conversation's project allows, each model
+  // with the effort it would run at and a submenu of the efforts it takes. A new conversation also has a project and an access menu.
 
-  function fillModel() {
-    const options = state.options || { projects: {} };
-    const project = options.projects[$("convo-project").value] || { models: {} };
-    const provider = (document.querySelector("#convo-agents input:checked") || {}).value;
-    $("convo-model").value = (provider && project.models[provider]) || "";
-    $("convo-model").placeholder = provider ? "the CLI's default" : "";
-    fillPick($("convo-models"), $("convo-effort"), provider, $("convo-model").value.trim(), $("convo-effort").value || "medium");
-  }
-
-  function fillPick(list, select, provider, model, keep) {
-    // The CLI's models to pick from (any name can still be typed), and the effort levels the chosen model takes.
-    const info = ((state.options || {}).agents || {})[provider] || {};
-    const models = info.models || [];
-    list.replaceChildren(...models.map((row) => { const o = el("option"); o.value = row.id; return o; }));
-    const row = models.find((item) => item.id === model);
-    const levels = (row && row.efforts && row.efforts.length ? row.efforts : info.efforts) || [keep];
-    select.replaceChildren(...levels.map((level) => { const o = el("option", "", level); o.value = level; return o; }));
-    select.value = levels.includes(keep) ? keep : levels.includes("medium") ? "medium" : levels[0];
-  }
-
-  // ---------- the model menu under the message box ----------
-  // One menu of this conversation's CLI's models, each with the effort it would run at and a submenu of the efforts it takes.
-
-  function logo(provider) {
-    const mark = icon(provider);
-    mark.classList.add("logo", `logo-${provider}`);
+  function logo(id) {
+    const mark = icon(id);
+    mark.classList.add("logo", `logo-${id}`);
     return mark;
   }
 
-  function levelsFor(model) {
-    const info = ((state.options || {}).agents || {})[state.detail.provider] || {};
+  function levelsFor(id, model) {
+    const info = ((state.options || {}).agents || {})[id] || {};
     const row = (info.models || []).find((item) => item.id === model);
     return (row && row.efforts && row.efforts.length ? row.efforts : info.efforts) || [state.choice.effort];
   }
 
-  function effortFor(model) {
+  function effortFor(id, model) {
     // The effort a model would run at: the one chosen now when it takes it, else medium, else its first.
-    const levels = levelsFor(model);
+    const levels = levelsFor(id, model);
     return levels.includes(state.choice.effort) ? state.choice.effort : levels.includes("medium") ? "medium" : levels[0];
   }
 
-  function modelName(model) {
+  function modelName(id, model) {
     // Claude's aliases and full names read as words ("opus" as Opus, "claude-sonnet-5-5" as Sonnet 5.5); anything else as typed.
     if (!model) return "Default";
-    const claude = state.detail.provider === "claude" && /^(?:claude-)?([a-z]+)(?:-(\d+)-(\d+))?$/.exec(model);
+    const claude = id === "claude" && /^(?:claude-)?([a-z]+)(?:-(\d+)-(\d+))?$/.exec(model);
     return claude ? `${claude[1][0].toUpperCase()}${claude[1].slice(1)}${claude[2] ? ` ${claude[2]}.${claude[3]}` : ""}` : model;
   }
   const effortName = (effort) => ({ xhigh: "Extra high" })[effort] || effort[0].toUpperCase() + effort.slice(1);
 
-  function choose(model, effort) {
-    state.choice = { model, effort };
+  function choose(id, model, effort) {
     $("convo-pick-menu").hidePopover();
+    if (state.detail) state.choice = { model, effort };
+    else changeFresh((fresh) => { fresh.provider = id; state.choice = { model, effort }; });
     renderPick();
+    composer();
   }
 
   function renderPick() {
-    // The trigger always shows the choice; the menu is built only when it opens, so a poll never rebuilds it under the pointer.
-    if (!state.detail) return;
+    // The trigger always shows the choice; the menus are built only when they open, so a poll never rebuilds one under the pointer.
+    const id = provider();
+    $("convo-pick").hidden = !id;
+    if (!id) return;
     const { model, effort } = state.choice;
-    $("convo-pick").replaceChildren(logo(state.detail.provider), el("span", "", modelName(model)), el("span", "pick-effort", effortName(effort)), icon("chevron"));
-    $("convo-pick").setAttribute("aria-label", `${agent(state.detail.provider)} ${modelName(model)}, ${effort} effort`);
+    $("convo-pick").replaceChildren(logo(id), el("span", "", modelName(id, model)), el("span", "pick-effort", effortName(effort)), icon("chevron"));
+    $("convo-pick").setAttribute("aria-label", `${agent(id)} ${modelName(id, model)}, ${effort} effort`);
   }
 
-  function menuItem(className, checked, label, effort) {
+  function menuItem(className, checked, ...parts) {
     const item = el("button", className);
     Object.assign(item, { type: "button", tabIndex: -1 });
     item.setAttribute("role", "menuitemradio");
     item.setAttribute("aria-checked", String(checked));
-    item.append(el("span", "pick-name", label));
-    if (effort) item.append(el("span", "pick-effort", effort));
+    item.append(...parts);
     return item;
   }
 
-  function buildMenu() {
-    const info = ((state.options || {}).agents || {})[state.detail.provider] || {};
+  function option(item) {
+    const li = el("li", "pick-row");
+    li.setAttribute("role", "none");
+    li.append(item);
+    return li;
+  }
+
+  function modelRows(id) {
+    const info = ((state.options || {}).agents || {})[id] || {};
     const models = (info.models || []).map((row) => row.id);
-    for (const extra of [state.detail.model, state.choice.model]) if (extra && !models.includes(extra)) models.push(extra);
-    // An empty model is the project's default, which a conversation with a model already shows as that model.
-    if (!state.detail.model) models.push("");
-    const rows = models.map((model) => {
-      const li = el("li", "pick-row");
-      li.setAttribute("role", "none");
-      const current = model === state.choice.model;
-      const runs = current ? state.choice.effort : effortFor(model);
-      const item = menuItem("pick-item", current, modelName(model), effortName(runs));
-      item.prepend(logo(state.detail.provider));
-      item.append(icon(current ? "check" : "chevron"));
+    // A conversation's own model, or a new one's project default, is listed even when the CLI does not name it; the default
+    // row stands for it only when there is none, since an empty model is the project's default.
+    const base = state.detail ? state.detail.model : state.options.projects[state.fresh.project].models[id];
+    for (const extra of [base, id === provider() ? state.choice.model : null]) if (extra && !models.includes(extra)) models.push(extra);
+    if (!base) models.push("");
+    return models.map((model) => {
+      const current = id === provider() && model === state.choice.model;
+      const runs = current ? state.choice.effort : effortFor(id, model);
+      const item = menuItem("pick-item", current, logo(id), el("span", "pick-name", modelName(id, model)), el("span", "pick-effort", effortName(runs)),
+                            icon(current ? "check" : "chevron"));
+      item.lastElementChild.classList.add("pick-end", current ? "check" : "more");
       item.setAttribute("aria-haspopup", "menu");
-      item.addEventListener("click", () => choose(model, runs));
+      item.addEventListener("click", () => choose(id, model, runs));
+      const li = option(item);
       // The pointer and the keyboard share one place, as in a native menu: pointing at a row focuses it and closes the
       // submenu the arrows opened on another row, so only one row is ever highlighted.
       li.addEventListener("pointerenter", () => {
-        $("convo-pick-menu").querySelectorAll(".pick-row.open").forEach((open) => open !== li && open.classList.remove("open"));
+        li.closest(".pick-menu").querySelectorAll(".pick-row.open").forEach((open) => open !== li && open.classList.remove("open"));
         item.focus({ preventScroll: true });
       });
       const sub = el("ul", "pick-sub");
       sub.setAttribute("role", "menu");
-      sub.setAttribute("aria-label", `${modelName(model)} effort`);
-      sub.append(...levelsFor(model).map((level) => {
-        const option = el("li");
-        option.setAttribute("role", "none");
-        const pick = menuItem("pick-level", current && level === state.choice.effort, effortName(level));
+      sub.setAttribute("aria-label", `${modelName(id, model)} effort`);
+      sub.append(...levelsFor(id, model).map((level) => {
+        const pick = menuItem("pick-level", current && level === state.choice.effort, el("span", "pick-name", effortName(level)));
         if (level === runs) pick.dataset.runs = "";  // The arrows open the submenu here, on the effort the row shows.
-        pick.addEventListener("click", () => choose(model, level));
+        pick.addEventListener("click", () => choose(id, model, level));
         pick.addEventListener("pointerenter", () => pick.focus({ preventScroll: true }));
-        option.append(pick);
-        return option;
+        const li = el("li");
+        li.setAttribute("role", "none");
+        li.append(pick);
+        return li;
       }));
-      li.append(item, sub);
+      li.append(sub);
       return li;
     });
-    // Any name the CLI takes can still be typed, as before the menu: Hearth checks it when the message is sent.
+  }
+
+  function buildModels() {
+    const ids = state.detail ? [state.detail.provider] : state.fresh?.provider ? state.options.projects[state.fresh.project].providers : [];
+    if (!ids.length) return false;
+    const parts = ids.length === 1 ? modelRows(ids[0]) : ids.map((id) => {
+      const group = el("ul", "pick-group");
+      group.setAttribute("role", "group");
+      group.setAttribute("aria-label", agent(id));
+      const head = el("li", "pick-group-head");
+      head.setAttribute("aria-hidden", "true");
+      head.append(logo(id), el("span", "", agent(id)));
+      group.append(head, ...modelRows(id));
+      const li = el("li");
+      li.setAttribute("role", "none");
+      li.append(group);
+      return li;
+    });
+    // Any name the CLI takes can still be typed: Hearth checks it when the message is sent.
     const other = el("li", "pick-other");
     other.setAttribute("role", "none");
     const input = el("input");
     Object.assign(input, { type: "text", placeholder: "Other model", autocomplete: "off", spellcheck: false });
     input.setAttribute("aria-label", "Other model");
     input.addEventListener("keydown", (event) => {
-      if (event.key === "Enter" && input.value.trim()) {
-        event.preventDefault();
-        choose(input.value.trim(), effortFor(input.value.trim()));
-      }
+      const model = input.value.trim();
+      if (event.key !== "Enter" || !model) return;
+      event.preventDefault();
+      choose(provider(), model, effortFor(provider(), model));
     });
     other.append(input);
-    $("convo-pick-menu").replaceChildren(...rows, other);
+    $("convo-pick-menu").replaceChildren(...parts, other);
+  }
+
+  function choices(menu, rows) {
+    // A plain menu of choices: [name, note, checked, pick] each.
+    $(menu).replaceChildren(...rows.map(([name, note, checked, pick]) => {
+      const words = el("span", "pick-words");
+      words.append(el("span", "pick-name", name));
+      if (note) words.append(el("small", "pick-note", note));
+      const item = menuItem("pick-item", checked, words, icon("check"));
+      item.lastElementChild.classList.add("pick-end", "check");
+      item.addEventListener("click", () => {
+        $(menu).hidePopover();
+        changeFresh(pick);
+      });
+      return option(item);
+    }));
+  }
+
+  function buildProjects() {
+    if (!freshShown() || !state.options) return false;
+    choices("convo-project-menu", Object.keys(state.options.projects).map((name) => [name, "", name === state.fresh.project,
+      (fresh) => { fresh.project = name; }]));
+  }
+
+  function buildAccess() {
+    if (!freshShown()) return false;
+    choices("convo-access-menu", Object.entries(ACCESS).map(([mode, [name, note]]) => [name, note, mode === state.fresh.mode,
+      (fresh) => { fresh.mode = mode; }]));
   }
 
   function menuKeys(event) {
-    // Arrows move through the models, right opens a model's efforts and left closes them, Enter picks.
-    const menu = $("convo-pick-menu");
+    // Arrows move through the choices, right opens a model's efforts and left closes them, Enter picks.
+    const menu = event.currentTarget;
     const inSub = event.target.closest(".pick-sub");
     const row = event.target.closest(".pick-row");
-    const items = inSub ? [...inSub.querySelectorAll(".pick-level")] : [...menu.querySelectorAll(":scope > .pick-row > .pick-item, .pick-other input")];
+    const items = inSub ? [...inSub.querySelectorAll(".pick-level")] : [...menu.querySelectorAll(".pick-item, .pick-other input")];
     const at = items.indexOf(event.target);
     const move = { ArrowDown: 1, ArrowUp: -1 }[event.key];
     if (move && at >= 0) items[(at + move + items.length) % items.length].focus();
-    else if (event.key === "ArrowRight" && row && !inSub) {
+    else if (event.key === "ArrowRight" && row && !inSub && row.querySelector(".pick-sub")) {
       row.classList.add("open");
       (row.querySelector(".pick-level[data-runs]") || row.querySelector(".pick-level")).focus();
     } else if ((event.key === "ArrowLeft" || event.key === "Escape") && inSub) {
@@ -253,28 +343,6 @@
     } else return;
     event.preventDefault();
     event.stopPropagation(); // Escape here closes a submenu only: never the menu, and never the running reply.
-  }
-
-  async function start(event) {
-    event.preventDefault();
-    const button = $("convo-start");
-    const provider = (document.querySelector("#convo-agents input:checked") || {}).value;
-    button.disabled = true;
-    button.textContent = "Starting…";
-    try {
-      const { session } = await api("sessions", {
-        project: $("convo-project").value, provider, mode: document.querySelector("input[name=convo-mode]:checked").value,
-        model: $("convo-model").value.trim(), effort: $("convo-effort").value, request: requestId(),
-      });
-      window.location.hash = `#/sessions/${encodeURIComponent(session.id)}`;
-      setTimeout(() => $("convo-message").focus(), 0);
-    } catch (error) {
-      $("convo-form-error").hidden = false;
-      $("convo-form-error").textContent = error.message;
-    } finally {
-      button.disabled = false;
-      button.textContent = "Start conversation";
-    }
   }
 
   function requestId() {
@@ -302,7 +370,7 @@
     state.turns = new Map();
     state.sending = null;
     $("convo-log").replaceChildren();
-    $("convo-form").hidden = true;
+    freshView(false);
     $("convo-pane").hidden = !id;
     $("convo-message").value = (state.drafts.get(id) || {}).text || "";
     $("convo-send-error").hidden = true;
@@ -856,17 +924,17 @@
       : status === "failed" || status === "interrupted" ? "failed" : "idle";
     $("convo-composer").dataset.fire = fire;
     sparks(fire === "working");
-    $("convo-send").disabled = busy || !$("convo-message").value.trim();
+    $("convo-send").disabled = busy || !$("convo-message").value.trim() || !provider();
     // While a turn runs, Send keeps one message to start after it.
-    $("convo-send").setAttribute("aria-label", state.sending ? "Sending…" : !state.detail ? "Send"
-      : `${turn ? "Queue for" : "Send to"} ${agent(state.detail.provider)}`);
+    $("convo-send").setAttribute("aria-label", state.sending ? "Sending…" : !provider() ? "Send"
+      : `${turn ? "Queue for" : "Send to"} ${agent(provider())}`);
     $("convo-send").title = $("convo-send").getAttribute("aria-label");
     $("convo-send").firstElementChild.firstElementChild.setAttribute("href", turn ? "#i-plus" : "#i-arrow");
     renderQueued();
     $("convo-stop").hidden = !turn;
     $("convo-publish").disabled = Boolean(turn) || Boolean(state.publishing);
     $("convo-publish").textContent = state.publishing ? "Pushing…" : state.detail?.pr ? "Commit and push" : "Commit and open PR";
-    $("convo-message").placeholder = state.detail ? `Message ${agent(state.detail.provider)}` : "";
+    $("convo-message").placeholder = provider() ? `Message ${agent(provider())}` : "";
     const mine = state.drafts.get(state.selected) || {};
     $("convo-hint").textContent = mine.failed && mine.clearing
       ? "Hearth could not remove the message you sent from this conversation's draft. It tries again; if you quit now, the sent message comes back as a draft when you reopen."
@@ -933,6 +1001,7 @@
 
   async function send(event) {
     event?.preventDefault();
+    if (!state.selected && freshShown()) return begin();
     const message = $("convo-message").value.trim();
     if (!state.sending && !message) return;
     // The same ID goes with every retry of this message, so Hearth starts it once however often it arrives.
@@ -1020,13 +1089,13 @@
         state.options = listing.options;
         renderList();
         renderUsage();
-        if (changed && !$("convo-form").hidden) fillForm(); // Never rebuilt under the keeper's pointer for nothing.
+        if (changed && freshShown()) fillFresh(); // Never rebuilt under the keeper's pointer for nothing.
         if (changed) renderPick();
       }
       // Read from the address, not state.visible: the keeper may have just left, and the page hears of it only after this runs.
       const [view, id] = window.location.hash.replace(/^#\//, "").split("/");
-      if (state.visible && !state.selected && $("convo-form").hidden && !id && (view === "sessions" || (view === "" && !$("convo-view").hidden))) {
-        // Sessions alone opens the latest conversation, or the form when there is none yet.
+      if (state.visible && !state.selected && !freshShown() && !id && (view === "sessions" || (view === "" && !$("convo-view").hidden))) {
+        // Sessions alone opens the latest conversation, or a new one when there is none yet.
         window.location.replace(state.sessions.length ? `#/sessions/${encodeURIComponent(state.sessions[0].id)}` : "#/sessions/new");
       }
       if (state.visible && state.selected) {
@@ -1053,7 +1122,7 @@
     state.visible = !$("convo-view").hidden;
     if (state.visible) {
       if (!was && state.selected && (id || null) === state.selected) state.place = state.places.get(state.selected) || { bottom: true };
-      if (id === "new") showForm();
+      if (id === "new") showFresh();
       else select(id || null);
       restorePlace();
     }
@@ -1067,26 +1136,18 @@
       state.places.set(state.selected, { top: scroller.scrollTop, bottom: scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 80 });
     }
   }, { passive: true });
-  $("convo-cancel").addEventListener("click", () => {
-    $("convo-form").hidden = true;
-    window.location.hash = "#/sessions";
-  });
-  $("convo-project").addEventListener("change", () => { state.formProject = $("convo-project").value; fillAgents(); });
-  $("convo-agents").addEventListener("change", fillModel);
-  $("convo-model").addEventListener("input", () => fillPick($("convo-models"), $("convo-effort"),
-    (document.querySelector("#convo-agents input:checked") || {}).value, $("convo-model").value.trim(), $("convo-effort").value));
-  $("convo-pick-menu").addEventListener("keydown", menuKeys);
-  // Built before it shows, so the rows are already under the pointer when it appears.
-  $("convo-pick-menu").addEventListener("beforetoggle", (event) => {
-    if (event.newState !== "open") return;
-    if (!state.detail) return event.preventDefault(); // No conversation has loaded yet, so there are no models to offer.
-    buildMenu();
-  });
-  $("convo-pick-menu").addEventListener("toggle", (event) => {
-    $("convo-pick").setAttribute("aria-expanded", String(event.newState === "open"));
-    if (event.newState === "open") $("convo-pick-menu").querySelector('.pick-item[aria-checked="true"]')?.focus();
-  });
-  $("convo-form").addEventListener("submit", start);
+  for (const [menu, trigger, build] of [["convo-pick-menu", "convo-pick", buildModels], ["convo-project-menu", "convo-project-pick", buildProjects],
+                                        ["convo-access-menu", "convo-access-pick", buildAccess]]) {
+    $(menu).addEventListener("keydown", menuKeys);
+    // Built before it shows, so the rows are already under the pointer when it appears; nothing to offer yet, and it stays shut.
+    $(menu).addEventListener("beforetoggle", (event) => {
+      if (event.newState === "open" && build() === false) event.preventDefault();
+    });
+    $(menu).addEventListener("toggle", (event) => {
+      $(trigger).setAttribute("aria-expanded", String(event.newState === "open"));
+      if (event.newState === "open") ($(menu).querySelector('.pick-item[aria-checked="true"]') || $(menu).querySelector(".pick-item"))?.focus();
+    });
+  }
   $("convo-composer").addEventListener("submit", send);
   $("convo-stop").addEventListener("click", stop);
   $("convo-open").addEventListener("click", openFolder);
@@ -1094,6 +1155,7 @@
   $("convo-changes-open").addEventListener("click", () => document.dispatchEvent(new CustomEvent("hearth:inspect", { detail: "changes" })));
   $("convo-message").addEventListener("input", () => {
     if (state.selected) typed(state.selected, $("convo-message").value);
+    else if (freshShown()) state.fresh.text = $("convo-message").value;
     composer();
   });
   window.addEventListener("pagehide", flushDrafts);
@@ -1101,8 +1163,8 @@
     if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) $("convo-composer").requestSubmit();
   });
   $("convo-view").addEventListener("keydown", (event) => {
-    // With the model menu open, Escape closes the menu and leaves the reply running.
-    if (event.key === "Escape" && running() && !$("convo-pick-menu").matches(":popover-open")) {
+    // With a menu open, Escape closes the menu and leaves the reply running.
+    if (event.key === "Escape" && running() && !document.querySelector(".pick-menu:popover-open")) {
       event.preventDefault();
       stop();
     }

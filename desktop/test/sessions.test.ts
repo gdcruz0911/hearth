@@ -155,6 +155,8 @@ async function queueing(t: import("node:test").TestContext, home: Scratch, id: s
   const page = await windowShowing(app, "Live ·");
   await page.evaluate((session) => void (window.location.hash = `#/sessions/${session}`), id);
   const box = page.locator("#convo-message");
+  // Typed before the conversation opens, the text would be replaced by its saved draft, and Send would stay off.
+  await page.getByRole("button", { name: "Send to Claude Code" }).waitFor();
   await box.fill("First message");
   await page.getByRole("button", { name: "Send to Claude Code" }).click();
   await page.locator("#convo-stop").waitFor({ state: "visible" });
@@ -476,9 +478,9 @@ exec sleep 60
   });
 }
 
-// Found in the slice 2 proof: the form kept the last project picked, or else the first in projects.json, so two conversations
+// Found in the slice 2 proof: the old form kept the last project picked, or else the first in projects.json, so two conversations
 // started in the wrong project. As in Claude's and Codex's own apps, a new conversation starts where the keeper just was.
-test("the new-conversation form starts in the project of the conversation just viewed, or else the latest one", async (t) => {
+test("a new conversation starts in the project of the conversation just viewed, or else the latest one", async (t) => {
   const home = scratch();
   const env = { PATH: "/usr/bin:/bin", HOME: join(home.dir, "home"), HEARTH_HOME: join(home.dir, "hearth"), PYTHONPATH: join(repo, "src"),
                 GIT_AUTHOR_NAME: "Person", GIT_AUTHOR_EMAIL: "person@example.com", GIT_COMMITTER_NAME: "Person", GIT_COMMITTER_EMAIL: "person@example.com" };
@@ -503,20 +505,22 @@ test("the new-conversation form starts in the project of the conversation just v
   const { app } = await openApp(t, home, realBackend(home.dir));
   const page = await windowShowing(app, "Live ·");
   const formShows = async (project: string) => {
-    await page.locator("#convo-form").waitFor({ state: "visible" });
-    await page.waitForFunction((want) => (document.getElementById("convo-project") as HTMLSelectElement).value === want, project, { timeout: 10_000 })
-      .catch(() => undefined);
-    assert.equal(await page.locator("#convo-project").inputValue(), project);
+    const chip = page.locator("#convo-project-pick");
+    await chip.waitFor({ state: "visible" });
+    await chip.filter({ hasText: project }).waitFor({ timeout: 10_000 }).catch(() => undefined);
+    assert.equal(await chip.textContent(), project);
   };
   const open = async (hash: string) => page.evaluate((to) => void (window.location.hash = to), hash);
 
-  await open("#/sessions/new");  // Straight to the form after opening Hearth.
+  await open("#/sessions/new");  // Straight to a new conversation after opening Hearth.
   await formShows("beta");
   await open(`#/sessions/${alpha}`);
   await page.locator("#convo-message").waitFor();
   await open("#/sessions/new");
   await formShows("alpha");
-  await page.locator("#convo-project").selectOption("beta");  // Picked by hand, then left without starting.
+  await page.locator("#convo-project-pick").click();  // Picked by hand, then left without sending.
+  await page.getByRole("menuitemradio", { name: "beta" }).click();
+  assert.equal(await page.locator("#convo-project-pick").textContent(), "beta");
   await open(`#/sessions/${alpha}`);
   await page.locator("#convo-message").waitFor();
   await open("#/sessions/new");
@@ -669,4 +673,42 @@ test("the model menu offers each Codex model only the efforts Codex lists for it
   assert.deepEqual(await efforts("gpt-deep"), ["Medium", "High", "Ultra"]);
   // Low is not one of gpt-deep's levels, so its row offers it at medium.
   assert.equal(await menu.locator(".pick-item", { hasText: "gpt-deep" }).locator(".pick-effort").textContent(), "Medium");
+});
+
+test("a new conversation is the message box: its choices sit on it, and the first message creates and sends it", async (t) => {
+  const home = scratch();
+  conversation(home);  // Makes the project, which allows both agents, and one earlier conversation in it.
+  fakeClaude(home);
+  const bin = join(home.dir, "home/.local/bin/claude");
+  writeFileSync(bin, readFileSync(bin, "utf8").replace("echo launch >>", 'echo "launch $*" >>'));
+  const { app } = await openApp(t, home, realBackend(home.dir), { env: { PATH: "/usr/bin:/bin" } });
+  const page = await windowShowing(app, "Live ·");
+  await page.evaluate(() => void (window.location.hash = "#/sessions/new"));
+
+  await page.locator("#convo-project-pick").filter({ hasText: "demo" }).waitFor();
+  assert.equal(await page.locator("#convo-mode").isHidden(), true);
+  await page.locator("#convo-access-pick").click();
+  await page.getByRole("menuitemradio", { name: /Read only/ }).click();
+  assert.equal(await page.locator("#convo-access-pick").textContent(), "Read only");
+
+  await page.locator("#convo-pick").click();
+  const menu = page.getByRole("menu", { name: "Model and effort" });
+  assert.deepEqual(await menu.getByRole("group").evaluateAll((groups) => groups.map((group) => group.getAttribute("aria-label"))), ["Claude Code", "Codex"]);
+  await menu.getByRole("group", { name: "Claude Code" }).getByRole("menuitemradio", { name: /Haiku/ }).click();
+  assert.equal(await page.locator("#convo-pick").getAttribute("aria-label"), "Claude Code Haiku, medium effort");
+
+  const before = (await page.evaluate(() => window.location.hash));
+  await page.locator("#convo-message").fill("Read the README");
+  await page.getByRole("button", { name: "Send to Claude Code" }).click();
+  await page.waitForFunction((was) => window.location.hash !== was, before);
+  await page.locator(".convo-turn .said-text", { hasText: "Read the README" }).waitFor();
+  await page.locator("#convo-stop").waitFor({ state: "hidden", timeout: 20_000 });
+  assert.equal(await page.locator("#convo-mode").textContent(), "Read only");  // Fixed now, and a label again.
+  assert.equal(await page.locator("#convo-access-pick").isHidden(), true);
+  assert.match(readFileSync(join(home.dir, "home/launches.log"), "utf8"), /--model haiku\b/);
+  assert.equal(await page.locator("#convo-message").inputValue(), "");
+  const records = JSON.parse(execFileSync(python, ["-c", "import json; from hearth.workbench import sessions; print(json.dumps(sessions.listing()['sessions']))"],
+    { env: { PATH: "/usr/bin:/bin", HOME: join(home.dir, "home"), HEARTH_HOME: join(home.dir, "hearth"), PYTHONPATH: join(repo, "src") } }).toString());
+  assert.equal(records.length, 2, "one conversation made, however many requests it took");
+  assert.deepEqual([records[0].mode, records[0].model, records[0].turn_count], ["read", "haiku", 1]);
 });
