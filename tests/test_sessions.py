@@ -2054,7 +2054,7 @@ class ApprovalTests(SessionTestCase):
         self.assertIn('"request_id": "req-1"', events)  # Kept as it arrived, with the rest of the turn.
         self.assertIn('"type": "result"', events)
 
-    def test_an_answer_reaches_this_turns_request_when_an_earlier_turn_used_the_same_id(self) -> None:
+    def test_a_second_turn_after_a_stop_is_answered_and_settled_as_its_own(self) -> None:
         session_id = self.ask()
         self.approvals(session_id, pending=1)
         sessions.stop(session_id, "01-session-claude")
@@ -2064,6 +2064,8 @@ class ApprovalTests(SessionTestCase):
             if len(runs) > 1 and runs[-1].get("approvals"):
                 break
             time.sleep(0.05)
+        # The stopped turn's watcher, as it can arrive late (CI, 2026-12-10): it must not settle the turn now running.
+        sessions._settle(self.home / ".hearth/tasks" / session_id, -15, runs[0]["pid"])
 
         answered = sessions.answer(session_id, "req-1", True)
         detail = self.settled(session_id)
