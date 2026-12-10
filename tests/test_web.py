@@ -882,16 +882,12 @@ class DesktopModeTests(unittest.TestCase):
             with self.subTest(challenge=bad):
                 self.assertEqual(self.request(handshake, f"/desktop/challenge?c={bad}", credentials=False)[0], 400)
 
-    def test_api_routes_need_the_handed_over_credentials_and_there_is_no_launch_link(self) -> None:
-        _, handshake = self.backend()
+    def test_desktop_credentials_authenticate_requests_and_stay_out_of_logs(self) -> None:
+        process, handshake = self.backend()
 
         self.assertEqual(self.request(handshake, "/api/workbench/tasks")[0], 200)
         self.assertEqual(self.request(handshake, "/api/workbench/tasks", credentials=False)[0], 401)
         self.assertEqual(self.request(handshake, "/launch/anything", credentials=False)[0], 404)
-
-    def test_the_secrets_never_reach_the_backends_output(self) -> None:
-        process, handshake = self.backend()
-        self.request(handshake, "/api/workbench/tasks")
 
         process.send_signal(signal.SIGTERM)
         self.assertEqual(process.wait(timeout=10), 0)

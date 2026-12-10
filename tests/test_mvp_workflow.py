@@ -42,34 +42,26 @@ class MvpWorkflowTests(unittest.TestCase):
         self.assertIn("Sources\n- evaluation-note.md, page 1, section Operations", answer)
         self.assertIn("Document 1: evaluation-note.md", inspection)
         self.note.write_text("# Operations\n\nThe archive location is the south vault.\n", encoding="utf-8")
+        changed_health = self._run("health")
+        self.assertIn("Sources changed since import: 1", changed_health)
+        self.assertIn("Document 1: evaluation-note.md - source changed since import", changed_health)
+        self.assertIn("Next: reindex the source file when you are ready to refresh its extracted content.", changed_health)
+        self.assertNotIn("The archive location is the south vault.", changed_health)
+
         reindexed = self._run("reindex", str(self.note))
+        refreshed_health = self._run("health")
         updated_answer = self._run("search", "Where is the archive location?")
         removed = self._run("remove", str(self.note))
         empty_health = self._run("health")
         self.assertIn("Reindexed document", reindexed)
+        self.assertIn("Sources changed since import: 0", refreshed_health)
+        self.assertNotIn("Needs attention", refreshed_health)
         self.assertIn("Answer\n# Operations", updated_answer)
         self.assertIn("The archive location is the south vault.", updated_answer)
         self.assertIn("Sources\n- evaluation-note.md, page 1, section Operations", updated_answer)
         self.assertEqual(removed, "Removed.\n")
         self.assertIn("Documents: 0", empty_health)
         self.assertIn("Next: import a document, or search the current collection.", empty_health)
-
-    def test_health_flags_source_change_until_explicit_reindex(self) -> None:
-        self._run("import", str(self.note))
-        self.note.write_text("# Operations\n\nThe deployment owner is Lin.\n", encoding="utf-8")
-
-        changed_health = self._run("health")
-
-        self.assertIn("Sources changed since import: 1", changed_health)
-        self.assertIn("Document 1: evaluation-note.md - source changed since import", changed_health)
-        self.assertIn("Next: reindex the source file when you are ready to refresh its extracted content.", changed_health)
-        self.assertNotIn("The deployment owner is Lin.", changed_health)
-        self._run("reindex", str(self.note))
-
-        refreshed_health = self._run("health")
-
-        self.assertIn("Sources changed since import: 0", refreshed_health)
-        self.assertNotIn("Needs attention", refreshed_health)
 
     def test_remove_can_clear_an_unavailable_source_record(self) -> None:
         self._run("import", str(self.note))
