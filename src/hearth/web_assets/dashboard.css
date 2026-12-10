@@ -1,8 +1,11 @@
-/* Tokens and meanings come from docs/standards/design.md (UI-2): warm values from the selected workbench prototype; contrast computed there. */
+/* One meaning per color (UI-2): warm surfaces from the selected workbench prototype; flame accents, gold for needs-you and blue for
+   stale chosen 2026-12-08. Every text color reaches 4.5:1 on --bg, --panel, --soft and --hover in both themes (lowest: light --ember
+   on --hover, 4.89:1). --flame-core and --flame-deep only tint fire effects and never carry text. */
 :root {
   --bg: #171310; --side: #171310; --panel: #1e1a16; --soft: #28231f; --hover: #322d28; --line: #36302b;
-  --text: #e8e4dc; --text-2: #c6c1b8; --muted: #a39e93; --ember: #ec9c63; --attention: #98b4ee;
-  --ok: #82be96; --stale: #cdc072; --failed: #f4928a;
+  --text: #e8e4dc; --text-2: #c6c1b8; --muted: #a39e93; --ember: #ff9a1f; --attention: #ffcf5c;
+  --ok: #82be96; --stale: #98b4ee; --failed: #f4928a;
+  --flame-core: #ffc94d; --flame-deep: #e8461c;
   --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
   --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
   --shadow: rgba(0, 0, 0, .28);
@@ -15,8 +18,9 @@
 }
 :root.light {
   --bg: #f6f3ed; --side: #f6f3ed; --panel: #fdfcf9; --soft: #eeebe5; --hover: #e7e3db; --line: #dedad3;
-  --text: #302a22; --text-2: #4b443b; --muted: #665f56; --ember: #93491c; --attention: #3b5592;
-  --ok: #295c3d; --stale: #615608; --failed: #9a3130;
+  --text: #302a22; --text-2: #4b443b; --muted: #665f56; --ember: #9a4a00; --attention: #7a5b00;
+  --ok: #295c3d; --stale: #3b5592; --failed: #9a3130;
+  --flame-core: #c27a00; --flame-deep: #b23a12;
   --shadow: rgba(48, 42, 34, .1);
   color-scheme: light;
 }
@@ -77,7 +81,10 @@ svg:has(> use) { width: 16px; height: 16px; fill: none; stroke: currentColor; st
 .setting { color: var(--muted); font-size: 12px; display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 12px 8px 0; margin-top: 12px; border-top: 1px solid var(--line); }
 .setting select { background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 6px; font: inherit; padding: 4px 8px; }
 .state-dot { display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--muted); flex: none; }
-.state-dot.running { background: var(--ember); animation: beat 1.6s ease-in-out infinite; }
+.state-dot.running { animation: beat 1.6s ease-in-out infinite; }
+/* A running agent is a small ember: gold core, amber edge, soft glow (UI-5). */
+.state-dot.running, .run-dot.running, .pulse { background: radial-gradient(circle at 50% 60%, var(--flame-core), var(--ember) 70%);
+  box-shadow: 0 0 6px color-mix(in srgb, var(--ember) 60%, transparent); }
 .state-dot.done { background: var(--ok); }
 .state-dot.failed, .state-dot.interrupted { background: var(--failed); }
 .state-dot.waiting { background: var(--attention); }
@@ -131,7 +138,7 @@ h2 { font-size: 16px; font-weight: 500; letter-spacing: -0.005em; margin: 0 0 8p
 .source:last-child { border-bottom: 0; }
 a { color: var(--ember); }
 /* UI-5: only a running agent moves, with a slow heartbeat; reduced motion keeps a steady dot. */
-.pulse { width: 8px; height: 8px; border-radius: 50%; background: var(--ember); animation: beat 1.6s ease-in-out infinite; }
+.pulse { width: 8px; height: 8px; border-radius: 50%; animation: beat 1.6s ease-in-out infinite; }
 @keyframes beat { 0%, 100% { opacity: .35; transform: scale(.85); } 15% { opacity: 1; transform: scale(1.1); } 30% { opacity: .6; transform: scale(.95); } }
 @media (prefers-reduced-motion: reduce) { .pulse { animation: none; } }
 
@@ -183,7 +190,7 @@ a { color: var(--ember); }
 .run-dot { width: 7px; height: 7px; border-radius: 50%; flex: none; background: var(--muted); }
 .run-dot.ok { background: var(--ok); }
 .run-dot.failed { background: var(--failed); }
-.run-dot.running { background: var(--ember); animation: beat 1.6s ease-in-out infinite; }
+.run-dot.running { animation: beat 1.6s ease-in-out infinite; }
 .card-item.arrive { animation: arrive 260ms var(--ease-out); }
 .card-item.changed .card { animation: changed 900ms ease-out; }
 .task-detail { padding: 24px 32px; }
@@ -245,7 +252,7 @@ a { color: var(--ember); }
 .hub-svg.panning { cursor: grabbing; }
 .link { stroke: var(--line); stroke-width: 1; transition: stroke 150ms ease, opacity 150ms ease; }
 .link.related { stroke-dasharray: 2 4; }
-.link.recalled { stroke: var(--attention); stroke-dasharray: 1 5; stroke-linecap: round; opacity: .6; }
+.link.recalled { stroke: var(--text-2); stroke-dasharray: 1 5; stroke-linecap: round; opacity: .6; }
 .link.flowing { stroke: var(--ember); stroke-width: 1.6; stroke-dasharray: 4 6; animation: flow 1.2s linear infinite; }
 @keyframes flow { to { stroke-dashoffset: -20; } }
 .node { cursor: pointer; transition: opacity 150ms ease; outline: none; }
@@ -255,13 +262,13 @@ a { color: var(--ember); }
 .node.pressed .dot { transform: scale(0.92); }
 .node.hearth .dot { fill: var(--ember); stroke: none; }
 .node.project .dot, .node.knowledge .dot { fill: var(--panel); stroke: var(--text); stroke-width: 2; }
-.node.knowledge .dot { stroke: var(--attention); }
+.node.knowledge .dot { stroke: var(--text-2); }
 .node.task.running .dot, .node.task.queued .dot, .node.run.running .dot { fill: var(--ember); stroke: var(--ember); }
 .node.task.waiting .dot { fill: var(--attention); stroke: var(--attention); }
 .node.task.done .dot { stroke: var(--ok); }
 .node.task.failed .dot, .node.task.interrupted .dot { fill: var(--failed); stroke: var(--failed); }
 .node.document .dot { fill: var(--muted); stroke: none; }
-.node.task.running .dot, .node.run.running .dot { animation: beat 1.6s ease-in-out infinite; }
+.node.task.running .dot, .node.run.running .dot { animation: beat 1.6s ease-in-out infinite; filter: drop-shadow(0 0 4px color-mix(in srgb, var(--ember) 70%, transparent)); }
 .label { fill: var(--muted); font-size: 11px; text-anchor: middle; pointer-events: none; paint-order: stroke; stroke: var(--bg); stroke-width: 3px; }
 .node.hearth .label, .node.project .label, .node.knowledge .label { fill: var(--text); font-size: 12px; font-weight: 500; }
 .label.hover { opacity: 0; transition: opacity 150ms ease; }
@@ -317,7 +324,9 @@ a { color: var(--ember); }
 pre.turn-text { font-family: var(--mono); font-size: 12px; background: var(--soft); border-radius: 6px; padding: 8px; }
 
 @media (prefers-reduced-motion: reduce) {
-  .view.entering, .row.arrive, .card-item.arrive, .turn, .run-dot.running { animation: none; }
+  .view.entering, .row.arrive, .card-item.arrive, .turn, .run-dot.running, .state-dot.running { animation: none; }
+  .composer::before, .composer::after { animation: none !important; }
+  .ask-dock, .ask-dock.open { transition: opacity 150ms ease; }
   .row.changed { animation: changed 900ms linear; }
   .link.flowing, .node.task.running .dot, .node.run.running .dot { animation: none; }
   .inspector, .inspector.open { transition: opacity 150ms ease; transform: none; }
@@ -348,7 +357,7 @@ pre.turn-text { font-family: var(--mono); font-size: 12px; background: var(--sof
 .kmap-node { cursor: pointer; outline: none; }
 .kmap-node circle { fill: var(--panel); stroke: var(--muted); stroke-width: 1.5; }
 .kmap-node.hearth circle { fill: var(--ember); stroke: none; }
-.kmap-node.neighborhood circle { stroke: var(--attention); stroke-width: 2; }
+.kmap-node.neighborhood circle { stroke: var(--text-2); stroke-width: 2; }
 .kmap-node.document circle { fill: var(--muted); stroke: none; }
 .kmap-node.selected circle, .kmap-node:focus-visible circle { stroke: var(--ember); stroke-width: 3; }
 .kmap-node text { fill: var(--muted); font-size: 11px; text-anchor: middle; pointer-events: none; paint-order: stroke; stroke: var(--panel); stroke-width: 3px; }
@@ -423,7 +432,37 @@ pre.turn-text { font-family: var(--mono); font-size: 12px; background: var(--sof
 .convo-log .pulse { width: 6px; height: 6px; }
 .titlebar .icon-button, .section-label .icon-button { width: 32px; height: 32px; border-radius: 6px; }
 .composer-wrap { width: min(100%, 760px); margin: 0 auto; padding: 8px var(--gutter) 12px; flex: none; }
-.composer { border: 1px solid var(--line); border-radius: 10px; background: var(--panel); padding: 12px 16px 8px; }
+.composer-dock { position: relative; }
+.composer { position: relative; isolation: isolate; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); padding: 12px 16px 8px; --glow: .35; }
+/* The hearth under the message box: warm light pooled on the bottom edge and a lit line along it.
+   It breathes while an agent works (UI-5), holds steady gold while it waits for you, and goes to ash when stopped. */
+.composer::before { content: ""; position: absolute; z-index: -1; left: 6%; right: 6%; bottom: -1px; height: 70%; border-radius: 0 0 10px 10px; pointer-events: none;
+  background: radial-gradient(ellipse 35% 90% at 50% 100%, color-mix(in srgb, var(--flame-core) 20%, transparent), transparent 70%),
+              radial-gradient(ellipse 65% 100% at 50% 100%, color-mix(in srgb, var(--ember) 24%, transparent), transparent 72%);
+  opacity: var(--glow); transition: opacity 240ms ease; }
+.composer::after { content: ""; position: absolute; left: 14%; right: 14%; bottom: -1px; height: 1px; pointer-events: none;
+  background: linear-gradient(90deg, transparent, var(--flame-deep) 20%, var(--ember) 38%, var(--flame-core) 50%, var(--ember) 62%, var(--flame-deep) 80%, transparent);
+  opacity: var(--glow); transition: opacity 240ms ease; }
+.composer[data-fire="working"] { --glow: 1; }
+.composer[data-fire="working"]::before { animation: breathe 2.8s ease-in-out infinite; }
+.composer[data-fire="working"]::after { animation: breathe 2.8s ease-in-out infinite .4s; }
+@keyframes breathe { 0%, 100% { opacity: .6; } 30% { opacity: 1; } 48% { opacity: .78; } 66% { opacity: .96; } }
+.composer[data-fire="asks"] { --glow: .9; }
+.composer[data-fire="asks"]::after { background: linear-gradient(90deg, transparent, var(--attention) 30%, var(--attention) 70%, transparent); }
+.composer[data-fire="ash"], .composer[data-fire="failed"] { --glow: .5; }
+.composer[data-fire="ash"]::before, .composer[data-fire="failed"]::before { opacity: 0; }
+.composer[data-fire="ash"]::after { background: linear-gradient(90deg, transparent, var(--muted), transparent); }
+.composer[data-fire="failed"]::after { background: linear-gradient(90deg, transparent, var(--failed), transparent); }
+.sparks { position: absolute; z-index: 1; left: 0; bottom: calc(100% - 6px); width: 100%; height: 120px; pointer-events: none; }
+/* A pending approval docks on top of the message box as one stacked card (ADR-0045 decides what it offers). */
+.ask-dock { display: grid; grid-template-rows: 0fr; opacity: 0; transition: grid-template-rows 150ms var(--ease-out), opacity 120ms ease; }
+.ask-dock.open { grid-template-rows: 1fr; opacity: 1; transition-duration: 240ms, 200ms; }
+.ask-dock > * { min-height: 0; overflow: hidden; }
+.ask-dock .approval { position: relative; margin: 0 8px -10px; padding: 12px 16px 22px; border: 1px solid var(--line); border-bottom: 0;
+  border-radius: 10px 10px 0 0; background: var(--attention-tint); }
+.ask-dock .approval::before { content: ""; position: absolute; left: 18%; right: 18%; top: -1px; height: 1px;
+  background: linear-gradient(90deg, transparent, var(--attention) 35%, var(--attention) 65%, transparent); }
+.ask-dock .approval + .approval { margin-top: 0; border-radius: 0; }
 .composer:focus-within { border-color: var(--muted); }
 .composer textarea { display: block; width: 100%; min-height: 48px; max-height: 40vh; field-sizing: content; background: transparent; border: 0; resize: none; font: inherit; font-size: 13px; line-height: 1.6; padding: 0; color: var(--text); caret-color: var(--ember); outline: none; }
 .composer textarea::placeholder { color: var(--muted); }

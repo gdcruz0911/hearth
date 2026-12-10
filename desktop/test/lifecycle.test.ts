@@ -140,6 +140,6 @@ test("the stopped page follows Hearth's dark and light theme", async (t) => {
   const dark = await shown("dark");
   const light = await shown("light");
 
-  assert.deepEqual(dark, ["rgb(23, 25, 29)", "rgb(235, 236, 239)"]);
-  assert.deepEqual(light, ["rgb(247, 248, 250)", "rgb(34, 43, 60)"]);
+  assert.deepEqual(dark, ["rgb(23, 19, 16)", "rgb(232, 228, 220)"]);
+  assert.deepEqual(light, ["rgb(246, 243, 237)", "rgb(48, 42, 34)"]);
 });
