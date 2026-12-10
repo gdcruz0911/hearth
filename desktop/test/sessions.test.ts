@@ -591,3 +591,82 @@ echo '{"type": "turn.completed", "usage": {}}'
   assert.match(await page.locator("#convo-commands").textContent() ?? "", /Codex was told to run echo quick for its own checks\. After a turn that changes files, Hearth runs sleep 3; echo all-good outside the sandbox\./);
   await page.locator("#convo-stop").waitFor({ state: "hidden" });
 });
+
+test("the model menu picks a model and effort by keyboard, they go with the message, and Escape in it never stops a reply", async (t) => {
+  const home = scratch();
+  const id = conversation(home);
+  fakeClaude(home);
+  // This fake also writes what it was asked to run, so the chosen model and effort can be read back.
+  const bin = join(home.dir, "home/.local/bin/claude");
+  writeFileSync(bin, readFileSync(bin, "utf8").replace("echo launch >>", 'echo "launch $*" >>'));
+  const { app } = await openApp(t, home, realBackend(home.dir), { env: { PATH: "/usr/bin:/bin" } });
+  const page = await windowShowing(app, "Live ·");
+  await page.evaluate((session) => void (window.location.hash = `#/sessions/${session}`), id);
+
+  const trigger = page.locator("#convo-pick");
+  await trigger.filter({ hasText: "Medium" }).waitFor();
+  await trigger.click();
+  const menu = page.getByRole("menu", { name: "Model and effort" });
+  await menu.waitFor();
+  assert.deepEqual(await menu.locator(".pick-item .pick-name").allTextContents(), ["Fable", "Opus", "Sonnet", "Haiku", "Sonnet 5.5"]);
+  await page.keyboard.press("ArrowDown");  // From Sonnet 5.5, the current choice, around to Fable, then on to Opus and Sonnet.
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("ArrowRight");
+  await page.getByRole("menu", { name: "Sonnet effort" }).waitFor();
+  await page.keyboard.press("Escape");  // Closes the efforts only: the menu stays open on Sonnet.
+  await page.getByRole("menu", { name: "Sonnet effort" }).waitFor({ state: "hidden" });
+  assert.equal(await menu.isVisible(), true);
+  await page.keyboard.press("ArrowRight");
+  await page.keyboard.press("ArrowDown");  // From Medium, the effort in use, to High.
+  await page.keyboard.press("Enter");
+  await menu.waitFor({ state: "hidden" });
+  assert.equal(await trigger.getAttribute("aria-label"), "Claude Code Sonnet, high effort");
+
+  await page.locator("#convo-message").fill("Use the choice");
+  await page.getByRole("button", { name: "Send to Claude Code" }).click();
+  await page.locator("#convo-stop").waitFor({ state: "visible" });
+  await trigger.click();
+  await menu.waitFor();
+  await page.keyboard.press("Escape");
+  await menu.waitFor({ state: "hidden" });
+  assert.equal(await page.locator("#convo-stop").isVisible(), true, "Escape closed the menu and left the reply running");
+  await page.locator("#convo-stop").waitFor({ state: "hidden", timeout: 20_000 });
+  const launch = readFileSync(join(home.dir, "home/launches.log"), "utf8");
+  assert.match(launch, /--model sonnet\b/);
+  assert.match(launch, /--effort high\b/);
+  assert.equal(await page.locator(".convo-turn .turn-meta .badge").first().textContent(), "done");
+});
+
+test("the model menu offers each Codex model only the efforts Codex lists for it", async (t) => {
+  const home = scratch();
+  conversation(home);
+  const env = { PATH: "/usr/bin:/bin", HOME: join(home.dir, "home"), HEARTH_HOME: join(home.dir, "hearth"), PYTHONPATH: join(repo, "src") };
+  const id = execFileSync(python, ["-c", "from hearth.workbench import sessions; print(sessions.create('demo', 'codex', 'full', 'gpt-fast', 'low', 'request-codex-01')['id'])"],
+                          { env }).toString().trim();
+  // The only Codex the app can find, and all it does is list two models with different effort levels.
+  const bin = join(home.dir, "home/.local/bin");
+  mkdirSync(bin, { recursive: true });
+  const level = (effort: string) => ({ effort });
+  const catalog = { models: [{ slug: "gpt-fast", visibility: "list", supported_reasoning_levels: ["low", "medium"].map(level) },
+                             { slug: "gpt-deep", visibility: "list", supported_reasoning_levels: ["medium", "high", "ultra"].map(level) }] };
+  writeFileSync(join(bin, "codex"), `#!/bin/sh\ncat <<'JSON'\n${JSON.stringify(catalog)}\nJSON\n`);
+  chmodSync(join(bin, "codex"), 0o755);
+  const { app } = await openApp(t, home, realBackend(home.dir), { env: { PATH: "/usr/bin:/bin" } });
+  const page = await windowShowing(app, "Live ·");
+  await page.evaluate((session) => void (window.location.hash = `#/sessions/${session}`), id);
+
+  await page.locator("#convo-pick").filter({ hasText: "gpt-fast" }).waitFor();
+  await page.locator("#convo-pick").click();
+  const menu = page.getByRole("menu", { name: "Model and effort" });
+  assert.deepEqual(await menu.locator(".pick-item .pick-name").allTextContents(), ["gpt-fast", "gpt-deep"]);
+  const efforts = async (model: string) => {
+    await menu.locator(".pick-item", { hasText: model }).hover();
+    return page.getByRole("menu", { name: `${model} effort` }).locator(".pick-level").allTextContents();
+  };
+  assert.deepEqual(await efforts("gpt-fast"), ["Low", "Medium"]);
+  assert.deepEqual(await efforts("gpt-deep"), ["Medium", "High", "Ultra"]);
+  // Low is not one of gpt-deep's levels, so its row offers it at medium.
+  assert.equal(await menu.locator(".pick-item", { hasText: "gpt-deep" }).locator(".pick-effort").textContent(), "Medium");
+});

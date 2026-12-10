@@ -37,7 +37,7 @@ h1, h2, h3, h4, h5, h6, strong, b, th { font-weight: 500; }
 svg { flex: none; }
 /* One sprite: 16px icons for controls, 12px beside small text; each stroke renders 1px wide. */
 svg:has(> use) { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
-.app .capability svg, .app .recipient svg, .app #convo-open svg, .work-steps > summary svg, .finished summary svg { width: 12px; height: 12px; stroke-width: 2; }
+.app .capability svg, .app #convo-open svg, .work-steps > summary svg, .finished summary svg { width: 12px; height: 12px; stroke-width: 2; }
 
 /* ---------- the shell: titlebar, sidebar, panel, inspector, status bar ---------- */
 .app { height: 100vh; display: grid; grid-template-rows: 52px minmax(0, 1fr) 28px; }
@@ -469,10 +469,36 @@ pre.turn-text { font-family: var(--mono); font-size: 12px; background: var(--sof
 .composer .status { margin: 8px 0 0; }
 .composer-bar { display: flex; align-items: center; gap: 8px; padding-top: 8px; }
 .capability { display: flex; align-items: center; gap: 4px; color: var(--muted); font-size: 11px; }
-.recipient { display: flex; align-items: center; gap: 8px; margin-left: auto; font-size: 11px; color: var(--muted); white-space: nowrap; min-width: 0; }
-.recipient strong { color: var(--text); font-weight: 500; }
-.pick { font: inherit; font-size: 11px; color: var(--text); background: var(--bg); border: 1px solid var(--line-soft); border-radius: 6px; padding: 4px 8px; min-height: 24px; }
-.pick-model { width: 150px; }
+/* The agents' marks: Claude's spark in its own terracotta, Codex's knot in the text colour. Each terracotta keeps 3:1 or more
+   on its theme's sidebar and hover backgrounds, since the mark alone names the agent there. */
+.logo-claude { color: #d97757; }
+:root.light .logo-claude { color: #c15f3c; }
+/* The model menu: one trigger under the message box; the menu opens above it, and a model's efforts open to its left. */
+.pick-trigger { anchor-name: --pick; display: flex; align-items: center; gap: 6px; margin-left: auto; min-width: 0; min-height: 28px; padding: 4px 8px;
+  font: inherit; font-size: 12px; color: var(--text); background: none; border: 0; border-radius: 6px; cursor: pointer; white-space: nowrap; }
+.pick-trigger:hover, .pick-trigger[aria-expanded="true"] { background: var(--hover); }
+.pick-trigger > svg { width: 14px; height: 14px; }
+.pick-trigger > svg:last-child { width: 12px; height: 12px; color: var(--muted); }
+.pick-effort { color: var(--muted); }
+.pick-menu { position-anchor: --pick; inset: auto; right: anchor(right); bottom: anchor(top); margin: 0 0 6px; overflow: visible;
+  min-width: 232px; padding: 4px; list-style: none; background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 10px; box-shadow: var(--lift); }
+.pick-row { position: relative; }
+.pick-item, .pick-level { display: flex; align-items: center; gap: 8px; width: 100%; padding: 8px; font: inherit; font-size: 13px; color: var(--text);
+  background: none; border: 0; border-radius: 6px; text-align: left; cursor: pointer; }
+.pick-item:focus-visible, .pick-level:focus-visible { outline: none; }
+.pick-item:hover, .pick-item:focus-visible, .pick-row:hover > .pick-item, .pick-row.open > .pick-item, .pick-level:hover, .pick-level:focus-visible { background: var(--hover); }
+.pick-item > .logo { width: 16px; height: 16px; }
+.pick-item > svg:last-child { width: 14px; height: 14px; margin-left: auto; color: var(--muted); transform: rotate(-90deg); }
+.pick-item[aria-checked="true"] > svg:last-child { transform: none; color: var(--text); }
+.pick-sub { display: none; position: absolute; right: 100%; top: -5px; min-width: 144px; margin: 0; padding: 4px; list-style: none;
+  background: var(--panel); border: 1px solid var(--line); border-radius: 10px; box-shadow: var(--lift); }
+/* A transparent strip bridges the gap to the submenu, so the pointer can cross it. */
+.pick-sub::after { content: ""; position: absolute; top: 0; bottom: 0; left: 100%; width: 8px; }
+.pick-row:hover > .pick-sub, .pick-row.open > .pick-sub { display: block; margin-right: 4px; }
+.pick-level[aria-checked="true"] { color: var(--ember); }
+.pick-other { padding: 4px; margin-top: 4px; border-top: 1px solid var(--line-soft); }
+.pick-other input { width: 100%; padding: 6px 8px; font: inherit; font-size: 12px; color: var(--text); background: var(--bg); border: 1px solid var(--line-soft); border-radius: 6px; }
+.pick-other input:focus { outline: none; border-color: var(--muted); }
 .send { width: 28px; height: 28px; border-radius: 50%; border: 0; display: grid; place-items: center; background: var(--text); color: var(--panel); cursor: pointer; flex: none;
   transition: background-color 140ms ease, transform 120ms var(--ease-out); }
 .send:active { transform: scale(0.97); }
@@ -600,7 +626,9 @@ ol.md-list { list-style: decimal; }
 .find-dialog input::-webkit-search-cancel-button { appearance: none; }
 .convo-meta .field-label { font-family: var(--mono); font-size: 11px; text-transform: lowercase; }
 .session-words { display: grid; min-width: 0; gap: 1px; }
-.session-sub { font-family: var(--mono); font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.session-sub { display: flex; align-items: center; gap: 4px; min-width: 0; font-family: var(--mono); font-size: 11px; color: var(--muted); white-space: nowrap; }
+.session-sub .logo { width: 12px; height: 12px; stroke-width: 2; }
+.session-model { overflow: hidden; text-overflow: ellipsis; }
 .session-link { align-items: start; }
 .session-link > .state-dot { margin-top: 8px; }
 .session-link > small { padding-top: 2px; }
