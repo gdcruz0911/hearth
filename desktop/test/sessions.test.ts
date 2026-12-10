@@ -300,6 +300,29 @@ test("closing the window with a draft that fails to save asks first, and keeps t
   assert.equal(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length), 0, "closed when told");
 });
 
+// A new conversation has no folder for its draft until its first message, so unsent text there is asked about, never lost silently.
+test("closing the window with unsent text in a new conversation asks first, and keeps the window by default", async (t) => {
+  const home = scratch();
+  conversation(home);
+  const { app } = await openApp(t, home, realBackend(home.dir));
+  const page = await windowShowing(app, "Live ·");
+  await page.evaluate(() => void (window.location.hash = "#/sessions/new"));
+  await page.locator("#convo-project-pick").filter({ hasText: "demo" }).waitFor();
+  await page.locator("#convo-message").fill("Not sent yet");
+  await page.locator("#convo-message").blur();
+  await answering(app, [0, 1]);  // Keep Hearth Open, then Close Without Saving.
+
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].close());
+  for (let tries = 0; tries < 80 && !(await app.evaluate(() => ((globalThis as unknown as { asked?: string[] }).asked ?? []).length)); tries++) await pause(100);
+  await pause(300);
+  const kept = { windows: await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length), text: await page.locator("#convo-message").inputValue() };
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].close());
+  for (let tries = 0; tries < 80 && (await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length)); tries++) await pause(100);
+
+  assert.deepEqual(kept, { windows: 1, text: "Not sent yet" });
+  assert.equal(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length), 0, "closed when told");
+});
+
 test("reloading with a draft that fails to save asks first, and keeps the page by default", async (t) => {
   const home = scratch();
   const id = conversation(home);
@@ -666,8 +689,14 @@ test("the model menu offers each Codex model only the efforts Codex lists for it
   const menu = page.getByRole("menu", { name: "Model and effort" });
   assert.deepEqual(await menu.locator(".pick-item .pick-name").allTextContents(), ["gpt-fast", "gpt-deep"]);
   const efforts = async (model: string) => {
-    await menu.locator(".pick-item", { hasText: model }).hover();
-    return page.getByRole("menu", { name: `${model} effort` }).locator(".pick-level").allTextContents();
+    // By keyboard: a pointer's hover never registers in a test window that is not in front.
+    await menu.locator(".pick-item", { hasText: model }).focus();
+    await page.keyboard.press("ArrowRight");
+    const sub = page.getByRole("menu", { name: `${model} effort` });
+    await sub.waitFor();
+    const levels = await sub.locator(".pick-level").allTextContents();
+    await page.keyboard.press("ArrowLeft");
+    return levels;
   };
   assert.deepEqual(await efforts("gpt-fast"), ["Low", "Medium"]);
   assert.deepEqual(await efforts("gpt-deep"), ["Medium", "High", "Ultra"]);

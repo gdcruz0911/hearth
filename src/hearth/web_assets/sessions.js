@@ -411,9 +411,10 @@
 
   async function flushDrafts() {
     // The app calls this before it stops the backend: true only once every draft is saved, so a failed save is never quit past unseen.
+    // Text in a new conversation has no folder to be saved in before its first message, so it always counts as unsaved.
     for (const id of state.drafts.keys()) saveDraft(id);
     await Promise.allSettled([...state.saving]);
-    return [...state.drafts.values()].every((draft) => draft.at <= draft.saved);
+    return [...state.drafts.values()].every((draft) => draft.at <= draft.saved) && !state.fresh?.text.trim();
   }
   window.Hearth.flushDrafts = flushDrafts;
 
