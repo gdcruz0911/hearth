@@ -11,6 +11,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 from unittest import mock
@@ -585,6 +586,8 @@ class SessionTests(SessionTestCase):
         calls = []
 
         def first_listing_from_before(cleanup: dict) -> dict:  # As if the listed process had exited and its ID been reused.
+            if threading.current_thread() is not threading.main_thread():
+                return processes(cleanup)  # Not the call under test.
             calls.append(1)
             found = processes(cleanup)
             if len(calls) == 1:
@@ -605,6 +608,8 @@ class SessionTests(SessionTestCase):
         calls = []
 
         def failing_from_the_third(cleanup: dict) -> dict | None:  # Listed, paused, then ps stops answering.
+            if threading.current_thread() is not threading.main_thread():
+                return processes(cleanup)  # Not the call under test.
             calls.append(1)
             if len(calls) >= 3:
                 cleanup["unchecked"] = True
@@ -612,6 +617,9 @@ class SessionTests(SessionTestCase):
             return processes(cleanup)
         cleanup = tasks._cleanup()
         with mock.patch.object(tasks, "_processes", failing_from_the_third):
+            tracker = threading.Thread(target=tasks._processes, args=(tasks._cleanup(),))  # As a tracker another test left polling.
+            tracker.start()
+            tracker.join()
             tasks._pause_and_end(lambda found: [work.pid], cleanup)
 
         self.assertEqual(work.wait(timeout=5), -signal.SIGKILL)  # Ended, never left paused.
