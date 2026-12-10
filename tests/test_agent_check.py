@@ -13,9 +13,8 @@ from hearth.workbench import tasks
 from scripts import agent_check
 from test_sessions import FAKE
 
-# Run before the session tests' stand-in. check: start a helper in its own session, as Codex starts its MCP server, then three
-# seconds later the requested check in another, logging both, then hang. detach-unmarked: check, after also leaving work no
-# longer below the agent and without the run's marker, which Hearth cannot establish as the run's, so reports rather than stops.
+# Run before the session tests' stand-in. In check, start a helper in its own session, then start the requested check once
+# the release check has seen that helper. In detach-unmarked, first leave work outside the agent and without the run's marker.
 SCENARIOS = """
 import json, os, subprocess, sys, time
 from pathlib import Path
@@ -29,13 +28,35 @@ if os.environ.get("FAKE_SESSION") == "detach-unmarked":
     os.environ["FAKE_SESSION"] = "check"
 if os.environ.get("FAKE_SESSION") == "check":
     helper = start("mcp-helper")
-    time.sleep(3)
+    observed = Path.home() / f".observed-helper-{helper}"
+    deadline = time.monotonic() + 30
+    while not observed.exists():
+        if time.monotonic() >= deadline:
+            raise TimeoutError("The release check did not see the helper.")
+        time.sleep(0.02)
     test = start("-m", "unittest", "discover", "-s", "tests")  # The command line the requested check's Python process shows.
     with open(Path.home() / ".fake-check.jsonl", "a") as log:
         log.write(json.dumps({"agent": Path(sys.argv[0]).name, "helper": helper, "test": test}) + "\\n")
     os.environ["FAKE_SESSION"] = "hang"
 """
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts/agent_check.py"
+
+# Return the real process snapshot. Signal helpers only after taking the command scan that must see them alone.
+OBSERVING_PS = r"""#!/bin/sh
+PATH=/usr/bin:/bin:/usr/sbin
+if [ "$1" != "-o" ] || [ "$2" != "pid=,command=" ]; then
+    exec ps "$@"
+fi
+snapshot=$(ps "$@")
+status=$?
+printf '%s\n' "$snapshot" | while read -r pid command; do
+    case "$command" in
+        *' mcp-helper') : > "$HOME/.observed-helper-$pid" ;;
+    esac
+done
+printf '%s\n' "$snapshot"
+exit "$status"
+"""
 
 
 class AgentCheckTests(unittest.TestCase):
@@ -47,6 +68,9 @@ class AgentCheckTests(unittest.TestCase):
             (bin_dir / name).write_text(f"#!{sys.executable}\nimport sys\nif sys.argv[1:] == ['--version']: print('{name} 9.9'); sys.exit()\n"
                                         f"{SCENARIOS}\n{FAKE}", encoding="utf-8")
             (bin_dir / name).chmod(0o755)
+        observer = bin_dir / "ps"
+        observer.write_text(OBSERVING_PS, encoding="utf-8")
+        observer.chmod(0o755)
         environment = {**os.environ, "HOME": str(self.folder), "PATH": f"{bin_dir}:/usr/bin:/bin:/usr/sbin", "FAKE_SESSION": scenario}
         environment.pop("HEARTH_HOME", None)
         shown = subprocess.run([sys.executable, str(SCRIPT), *args, "--out", out or str(self.folder / "out")], env=environment, cwd=self.folder,
@@ -74,7 +98,7 @@ class AgentCheckTests(unittest.TestCase):
         self.assertIn("uncommitted_src", report)
         self.assertEqual(report["versions"], {"claude": "claude 9.9", "codex": "codex 9.9"})
         self.assertEqual([len(round_["checks"]) for round_ in report["rounds"]], [6, 5])
-        # Each round stopped only once the requested check ran: the helper started three seconds earlier was not taken for it.
+        # Each round stopped only once the requested check ran, after a scan that had already seen its helper.
         started = self.started()
         codex = [entry for entry in started if entry["agent"] == "codex"]
         self.assertEqual([round_["test_commands"]["codex"]["pid"] for round_ in report["rounds"]], [entry["test"] for entry in codex])
