@@ -122,15 +122,19 @@ function showStopped(reason: string): BrowserWindow {
   return window!;
 }
 
+// Test windows stay visible for Playwright without accepting the keeper's keystrokes.
+const unfocused = process.env.HEARTH_UNFOCUSED === "1";
+
 function openWindow(): void {
-  if (window) return void window.focus();
+  if (window) return void (unfocused ? window.showInactive() : window.focus());
   // The stopped page has its own empty partition, which loads nothing from the network at all.
   const partition = running ? running.session : session.fromPartition(`hearth-stopped-${randomUUID()}`, { cache: false });
   if (!running) partition.webRequest.onBeforeRequest((details, decide) => decide({ cancel: !details.url.startsWith("data:") }));
   window = new BrowserWindow({
-    width: 1280, height: 860, title: "Hearth",
+    width: 1280, height: 860, title: "Hearth", show: !unfocused, focusable: !unfocused,
     webPreferences: { session: partition, sandbox: true, contextIsolation: true, nodeIntegration: false, webviewTag: false, spellcheck: false },
   });
+  if (unfocused) window.showInactive();
   // Closing the window destroys the page and any draft only it holds: save first, as quitting does (ADR-0044).
   let closing = false;
   window.on("close", (event) => {

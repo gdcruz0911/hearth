@@ -160,7 +160,7 @@ test("when the backend exits, its session stops sending and loses its cookie", a
   const imposter = await bindWhenFree(t, first.port);
   await windowShowing(app, "Hearth's backend stopped");
   await pause(300);
-  const after = await app.evaluate(async (_electron, origin) => {
+  const after = await app.evaluate(async (_, origin) => {
     const old = (globalThis as unknown as { old: Electron.Session }).old;
     const sent = await old.fetch(`${origin}/api/x`).then(() => "sent", () => "refused");
     return { sent, cookies: (await old.cookies.get({})).length };

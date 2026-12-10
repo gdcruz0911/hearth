@@ -1,7 +1,7 @@
 // Launches the built app in a scratch home, so no test touches the person's Hearth, app data, or browser.
 
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
 import { createServer, type IncomingHttpHeaders, type Server } from "node:http";
 import { tmpdir } from "node:os";
@@ -32,6 +32,15 @@ export function scratch(): Scratch {
 }
 
 export const fakeBackend = [python, join(desktop, "test/fake_backend.py")];
+const unfocusedEnv = { HEARTH_UNFOCUSED: "1" };
+
+export function launchSecondApp(home: Scratch) {
+  return spawn(electronPath as unknown as string, [desktop], { env: {
+    PATH: "/usr/bin:/bin", HOME: join(home.dir, "home"), HEARTH_HOME: join(home.dir, "hearth"),
+    HEARTH_BACKEND: JSON.stringify(fakeBackend), FAKE_BACKEND_LOG: home.log, ...unfocusedEnv,
+  }, stdio: "ignore" });
+}
+
 // The real backend, reading its data from the scratch home's <HEARTH_HOME>/profile.json, which names a new, empty knowledge base.
 export function realBackend(dir: string): string[] {
   if (!existsSync(join(dir, "hearth/profile.json"))) {
@@ -69,7 +78,7 @@ export async function openApp(t: TestContext, home: Scratch, backend: string[] |
     cwd: options.cwd,
     env: {
       PATH: "/usr/bin:/bin", HOME: join(home.dir, "home"), HEARTH_HOME: join(home.dir, "hearth"), PYTHONPATH: join(repo, "src"),
-      PYTHONDONTWRITEBYTECODE: "1", ...(process.env.CI ? { ELECTRON_ENABLE_LOGGING: "1" } : {}), ...(backend ? { HEARTH_BACKEND: JSON.stringify(backend) } : {}), FAKE_BACKEND_LOG: home.log, ...env,
+      PYTHONDONTWRITEBYTECODE: "1", ...(process.env.CI ? { ELECTRON_ENABLE_LOGGING: "1" } : {}), ...(backend ? { HEARTH_BACKEND: JSON.stringify(backend) } : {}), FAKE_BACKEND_LOG: home.log, ...env, ...unfocusedEnv,
     },
   });
   const child = app.process();  // Kept: Playwright refuses process() once the app has closed.
