@@ -150,7 +150,14 @@ class TaskTestCase(unittest.TestCase):
 
     def tearDown(self) -> None:
         self.report_failure()
+        # A run's tracker polls ps until it sees its agent gone; one left polling into the next test calls whatever that test
+        # patched in for _processes, taking a call the test counted on (2026-12-09 flake).
+        deadline = time.monotonic() + 5
+        trackers = [thread for thread in threading.enumerate() if thread.name.endswith("(_record_below)")]
+        for tracker in trackers:
+            tracker.join(max(0, deadline - time.monotonic()))
         self.temporary_directory.cleanup()
+        self.assertFalse([tracker for tracker in trackers if tracker.is_alive()], "A run's tracker outlived its test.")
 
     def report_failure(self) -> None:
         """After a failure, before cleanup ends anything: each task's runs and the processes that matter to them, by ID, group,
