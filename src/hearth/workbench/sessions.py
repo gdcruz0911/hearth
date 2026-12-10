@@ -828,7 +828,8 @@ def _decide(session_id: str, request_id: str, allow: bool, by: str) -> dict:
     task_dir = _dir(session_id)
     with tasks._task_lock(task_dir):
         task = tasks._read(task_dir)
-        entry = next((item for run in task["runs"] for item in run.get("approvals") or [] if item.get("request_id") == request_id), None)
+        # Newest turn first: a request ID is unique only within its turn, and an earlier turn may have used the same one.
+        entry = next((item for run in reversed(task["runs"]) for item in run.get("approvals") or [] if item.get("request_id") == request_id), None)
         if entry is None or not request_id:
             raise SessionError("That request is not in this conversation.", 404)
         if entry["decision"]:

@@ -2054,6 +2054,23 @@ class ApprovalTests(SessionTestCase):
         self.assertIn('"request_id": "req-1"', events)  # Kept as it arrived, with the rest of the turn.
         self.assertIn('"type": "result"', events)
 
+    def test_an_answer_reaches_this_turns_request_when_an_earlier_turn_used_the_same_id(self) -> None:
+        session_id = self.ask()
+        self.approvals(session_id, pending=1)
+        sessions.stop(session_id, "01-session-claude")
+        sessions.send(session_id, "Again", "send-0002")
+        for _ in range(200):
+            runs = tasks._read(self.home / ".hearth/tasks" / session_id)["runs"]
+            if len(runs) > 1 and runs[-1].get("approvals"):
+                break
+            time.sleep(0.05)
+
+        answered = sessions.answer(session_id, "req-1", True)
+        detail = self.settled(session_id)
+
+        self.assertEqual([turn["approvals"][0]["decision"] for turn in answered["turns"]], ["cancelled", "allowed"])
+        self.assertEqual(detail["turns"][-1]["outcome"], "done")
+
     def test_deny_tells_claude_and_the_turn_goes_on(self) -> None:
         session_id = self.ask()
         self.approvals(session_id, pending=1)
