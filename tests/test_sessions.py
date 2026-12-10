@@ -94,7 +94,8 @@ if scenario == "refuse-model":  # As each CLI refused a model it does not know, 
     sys.exit(1)
 if scenario in ("edit", "edit-hang", "edit-go"):  # It changes a file in its worktree, as an editing turn does.
     Path("edited.txt").write_text(prompt)
-while scenario == "edit-go" and not (Path.home() / ".fake-go").exists():  # Then finishes once the test says go.
+# Then finishes once the test says go, or once its scratch home is gone, so a test that ended early leaves no fake behind.
+while scenario == "edit-go" and Path.home().exists() and not (Path.home() / ".fake-go").exists():
     time.sleep(0.05)
 if codex:
     thread = args[args.index("resume") + 1] if "resume" in args else "thread-0001"

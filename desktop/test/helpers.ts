@@ -68,7 +68,7 @@ export async function openApp(t: TestContext, home: Scratch, backend: string[] |
     args: options.answers ? ["-r", join(desktop, "test/dialogs.cjs"), desktop] : [desktop],
     cwd: options.cwd,
     env: {
-      PATH: "/usr/bin:/bin", HOME: join(home.dir, "home"), HEARTH_HOME: join(home.dir, "hearth"), PYTHONPATH: join(repo, "src"),
+      PATH: "/usr/bin:/bin", HOME: join(home.dir, "home"), HEARTH_HOME: join(home.dir, "hearth"), PYTHONPATH: join(repo, "src"), HEARTH_UNFOCUSED: "1",
       PYTHONDONTWRITEBYTECODE: "1", ...(process.env.CI ? { ELECTRON_ENABLE_LOGGING: "1" } : {}), ...(backend ? { HEARTH_BACKEND: JSON.stringify(backend) } : {}), FAKE_BACKEND_LOG: home.log, ...env,
     },
   });

@@ -44,7 +44,7 @@ test("a second launch focuses the running app instead of starting another backen
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].close());
 
   const second = spawn(electronPath as unknown as string, [desktop], { env: { PATH: "/usr/bin:/bin", HOME: join(home.dir, "home"),
-    HEARTH_HOME: join(home.dir, "hearth"), HEARTH_BACKEND: JSON.stringify(fakeBackend), FAKE_BACKEND_LOG: home.log }, stdio: "ignore" });
+    HEARTH_HOME: join(home.dir, "hearth"), HEARTH_BACKEND: JSON.stringify(fakeBackend), FAKE_BACKEND_LOG: home.log, HEARTH_UNFOCUSED: "1" }, stdio: "ignore" });
   t.after(() => void second.kill("SIGKILL"));
   const code = await Promise.race([new Promise((done) => second.once("exit", done)), pause(15_000).then(() => "still running")]);
   await windowShowing(app, "fake dashboard");
