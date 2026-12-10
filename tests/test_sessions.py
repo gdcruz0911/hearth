@@ -2035,10 +2035,15 @@ class ApprovalTests(SessionTestCase):
         entry = self.approvals(session_id, pending=1)[0]
         self.assertEqual((entry["tool"], entry["command"], entry["description"], entry["tool_use_id"]), ("Bash", "echo  1", "Say a number", "toolu-1"))
         self.assertEqual(sessions.detail(session_id)["turns"][0]["approvals"][0]["decision"], None)
+        asking = lambda: [item["asking"] for item in sessions.listing()["sessions"] if item["id"] == session_id]  # noqa: E731
+        self.assertEqual(asking(), [True])  # The list the Inbox reads.
 
-        sessions.answer(session_id, "req-1", True)
+        answered = sessions.answer(session_id, "req-1", True)
         again = sessions.answer(session_id, "req-1", False)  # A repeat, even a different one, returns what was recorded.
         detail = self.settled(session_id)
+
+        self.assertFalse(answered["asking"])
+        self.assertEqual(asking(), [False])
 
         self.assertEqual((again["turns"][0]["approvals"][0]["decision"], detail["turns"][0]["outcome"]), ("allowed", "done"))
         entry = self.approvals(session_id)[0]
@@ -2048,6 +2053,25 @@ class ApprovalTests(SessionTestCase):
         events = (self.home / ".hearth/tasks" / session_id / "runs/01-session-claude/events.jsonl").read_text(encoding="utf-8")
         self.assertIn('"request_id": "req-1"', events)  # Kept as it arrived, with the rest of the turn.
         self.assertIn('"type": "result"', events)
+
+    def test_a_second_turn_after_a_stop_is_answered_and_settled_as_its_own(self) -> None:
+        session_id = self.ask()
+        self.approvals(session_id, pending=1)
+        sessions.stop(session_id, "01-session-claude")
+        sessions.send(session_id, "Again", "send-0002")
+        for _ in range(200):
+            runs = tasks._read(self.home / ".hearth/tasks" / session_id)["runs"]
+            if len(runs) > 1 and runs[-1].get("approvals"):
+                break
+            time.sleep(0.05)
+        # The stopped turn's watcher, as it can arrive late (CI, 2026-12-10): it must not settle the turn now running.
+        sessions._settle(self.home / ".hearth/tasks" / session_id, -15, runs[0]["pid"])
+
+        answered = sessions.answer(session_id, "req-1", True)
+        detail = self.settled(session_id)
+
+        self.assertEqual([turn["approvals"][0]["decision"] for turn in answered["turns"]], ["cancelled", "allowed"])
+        self.assertEqual(detail["turns"][-1]["outcome"], "done")
 
     def test_deny_tells_claude_and_the_turn_goes_on(self) -> None:
         session_id = self.ask()

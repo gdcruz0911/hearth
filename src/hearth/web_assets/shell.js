@@ -49,10 +49,10 @@
   // ---------- what needs the keeper, and what is working ----------
 
   function needs() {
-    // Sessions never wait for an answer (Claude approvals are not built), so only a failed or interrupted last reply counts.
-    const sessions = state.sessions.filter((item) => NEEDS_SESSION[item.status]).map((item) => ({
-      route: `sessions/${encodeURIComponent(item.id)}`, status: item.status, title: shown(item.title),
-      why: `${item.project} · ${agent(item.provider)} · ${NEEDS_SESSION[item.status]}`, at: item.updated,
+    // A conversation needs the keeper while its turn waits on a command approval (ADR-0045), or after a failed or interrupted reply.
+    const sessions = state.sessions.filter((item) => item.asking || NEEDS_SESSION[item.status]).map((item) => ({
+      route: `sessions/${encodeURIComponent(item.id)}`, status: item.asking ? "waiting" : item.status, title: shown(item.title),
+      why: `${item.project} · ${agent(item.provider)} · ${item.asking ? "asks to run a command" : NEEDS_SESSION[item.status]}`, at: item.updated,
     }));
     const tasks = state.tasks.filter((task) => reason(task)).map((task) => ({
       route: `tasks/${encodeURIComponent(task.id)}`, task: task.id, status: task.status === "waiting" ? "waiting" : task.status, title: shown(task.goal),

@@ -603,6 +603,8 @@ def summary(task: dict, turns: bool = False) -> dict:
              "effort": task["session"]["effort"], "resumable": bool(task["session"]["cli_session"]), "turn_count": len(replies),
              "updated": (last or {}).get("finished") or (last or {}).get("started") or task["created"], "worktree": task["worktree"],
              "pr": (task.get("pr") or {}).get("url"), "queued": task.get("queued")}
+    # ADR-0045: the turn waits on the keeper's answer to a command; the Inbox lists it. Not while interrupted: none can be answered.
+    found["asking"] = found["status"] == "running" and any(not entry.get("decision") for entry in last.get("approvals") or [])
     if turns:
         if found["mode"] == "full":
             check = None
@@ -826,7 +828,8 @@ def _decide(session_id: str, request_id: str, allow: bool, by: str) -> dict:
     task_dir = _dir(session_id)
     with tasks._task_lock(task_dir):
         task = tasks._read(task_dir)
-        entry = next((item for run in task["runs"] for item in run.get("approvals") or [] if item.get("request_id") == request_id), None)
+        # Newest turn first: a request ID is unique only within its turn, and an earlier turn may have used the same one.
+        entry = next((item for run in reversed(task["runs"]) for item in run.get("approvals") or [] if item.get("request_id") == request_id), None)
         if entry is None or not request_id:
             raise SessionError("That request is not in this conversation.", 404)
         if entry["decision"]:
@@ -941,7 +944,7 @@ def _wait(task_dir: Path, session_id: str, process: subprocess.Popen) -> None:
         stream["reader"].join(timeout=5)
         with _stdin_lock:
             process.stdin.close()
-    _settle(task_dir, process.returncode)
+    _settle(task_dir, process.returncode, process.pid)
 
 
 def _stop_turn(task_dir: Path, process: subprocess.Popen) -> None:
@@ -963,8 +966,9 @@ def _stop_turn(task_dir: Path, process: subprocess.Popen) -> None:
         pass  # Its record is unreadable or gone, so there is nowhere to say it.
 
 
-def _settle(task_dir: Path, exit_code: int | None = None) -> None:
-    """Record how the last turn ended, once: from its own exit, or, for a turn no longer owned, by stopping what is left."""
+def _settle(task_dir: Path, exit_code: int | None = None, pid: int | None = None) -> None:
+    """Record how the last turn ended, once: from its own exit, or, for a turn no longer owned, by stopping what is left.
+    `pid` is the exited process: a stopped turn's watcher can arrive after the next turn started, and must not settle that one."""
     if not (task_dir / "task.json").is_file():
         return  # The conversation's record is gone, so there is nothing left to record the end in.
     with tasks._task_lock(task_dir):
@@ -972,6 +976,8 @@ def _settle(task_dir: Path, exit_code: int | None = None) -> None:
         if not task["runs"] or task["runs"][-1].get("finished"):
             return
         record = task["runs"][-1]
+        if pid is not None and record.get("pid") not in (None, pid):
+            return  # Settled already, by Stop, and a later turn is running now.
         owned = exit_code is not None
         if not owned and record.get("pid"):
             tasks.note_cleanup(record, tasks._stop_pid(record, task["worktree"])[1])  # The leader only while it still is that turn.
