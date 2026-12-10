@@ -37,7 +37,7 @@ h1, h2, h3, h4, h5, h6, strong, b, th { font-weight: 500; }
 svg { flex: none; }
 /* One sprite: 16px icons for controls, 12px beside small text; each stroke renders 1px wide. */
 svg:has(> use) { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
-.app .capability svg, .app .recipient svg, .app #convo-open svg, .work-steps > summary svg, .finished summary svg { width: 12px; height: 12px; stroke-width: 2; }
+.app .capability svg, .app #convo-open svg, .work-steps > summary svg, .finished summary svg { width: 12px; height: 12px; stroke-width: 2; }
 
 /* ---------- the shell: titlebar, sidebar, panel, inspector, status bar ---------- */
 .app { height: 100vh; display: grid; grid-template-rows: 52px minmax(0, 1fr) 28px; }
@@ -371,19 +371,6 @@ pre.turn-text { font-family: var(--mono); font-size: 12px; background: var(--sof
 .btn.primary:disabled { background: none; color: var(--muted); border-color: var(--line); }
 .btn.stop { color: var(--failed); border-color: var(--failed); padding: 4px 8px; font-size: 12px; }
 .sessions-view { display: flex; flex-direction: column; }
-.convo-form { width: min(100%, 600px); margin: 0 auto; padding: 36px var(--gutter); display: flex; flex-direction: column; gap: 16px; overflow-y: auto; }
-.convo-form h2 { font-size: 20px; font-weight: 500; margin: 0; }
-.convo-form .meta { margin: 0; }
-.form-row { display: flex; flex-direction: column; gap: 8px; font-size: 12px; color: var(--muted); border: 0; padding: 0; margin: 0; }
-.form-row legend { padding: 0; margin-bottom: 8px; }
-.form-row select, .form-row input[type=text] { font: inherit; font-size: 14px; color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 8px 12px; min-height: 36px; }
-.form-pair { display: grid; grid-template-columns: minmax(0, 1fr) 140px; gap: 12px; }
-.choices { display: flex; flex-wrap: wrap; gap: 8px; }
-.choice { display: flex; align-items: center; gap: 8px; color: var(--text); font-size: 13px; border: 1px solid var(--line); border-radius: 6px; padding: 8px 12px; min-height: 40px; cursor: pointer; }
-.choice:has(input:checked) { border-color: var(--ember); background: var(--ember-tint); }
-.choice.off { color: var(--muted); cursor: not-allowed; }
-.choice-note { font-size: 12px; color: var(--muted); }
-.form-actions { display: flex; gap: 8px; }
 .convo-pane { display: flex; flex-direction: column; min-height: 0; flex: 1; }
 .work-header { display: flex; align-items: center; gap: 8px; min-height: 48px; padding: 0 16px; border-bottom: 1px solid var(--line-soft); flex: none; min-width: 0; }
 .crumb { color: var(--muted); font-size: 12px; white-space: nowrap; }
@@ -469,10 +456,57 @@ pre.turn-text { font-family: var(--mono); font-size: 12px; background: var(--sof
 .composer .status { margin: 8px 0 0; }
 .composer-bar { display: flex; align-items: center; gap: 8px; padding-top: 8px; }
 .capability { display: flex; align-items: center; gap: 4px; color: var(--muted); font-size: 11px; }
-.recipient { display: flex; align-items: center; gap: 8px; margin-left: auto; font-size: 11px; color: var(--muted); white-space: nowrap; min-width: 0; }
-.recipient strong { color: var(--text); font-weight: 500; }
-.pick { font: inherit; font-size: 11px; color: var(--text); background: var(--bg); border: 1px solid var(--line-soft); border-radius: 6px; padding: 4px 8px; min-height: 24px; }
-.pick-model { width: 150px; }
+/* The agents' marks: Claude's spark in its own terracotta, Codex's knot in the text colour. Each terracotta keeps 3:1 or more
+   on its theme's sidebar and hover backgrounds, since the mark alone names the agent there. */
+.logo-claude { color: #d97757; }
+:root.light .logo-claude { color: #c15f3c; }
+/* The menus under the message box: each opens above its trigger, and a model's efforts open to its left. A new conversation
+   also shows its project and access as menus; once it has a turn, the access is a label and only the model changes. */
+.pick-trigger, .chip-pick { display: flex; align-items: center; gap: 6px; min-width: 0; min-height: 28px; padding: 4px 8px;
+  font: inherit; font-size: 12px; color: var(--text); background: none; border: 0; border-radius: 6px; cursor: pointer; white-space: nowrap; }
+.chip-pick { color: var(--text-2); }
+.pick-trigger:hover, .pick-trigger[aria-expanded="true"], .chip-pick:hover, .chip-pick[aria-expanded="true"] { background: var(--hover); color: var(--text); }
+.pick-trigger > svg, .chip-pick > svg { width: 14px; height: 14px; }
+.pick-trigger > svg:last-child, .chip-pick > svg:last-child { width: 12px; height: 12px; color: var(--muted); }
+#convo-pick { anchor-name: --pick; margin-left: auto; }
+#convo-project-pick { anchor-name: --project; }
+#convo-access-pick { anchor-name: --access; }
+.pick-effort { color: var(--muted); }
+/* Above its trigger, or below it when the window has no room above. */
+.pick-menu { position-anchor: --pick; inset: auto; right: anchor(right); bottom: anchor(top); margin: 6px 0; position-try-fallbacks: flip-block; overflow: visible;
+  min-width: 232px; padding: 4px; list-style: none; background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 10px; box-shadow: var(--lift); }
+.pick-row { position: relative; }
+.pick-item, .pick-level { display: flex; align-items: center; gap: 8px; width: 100%; padding: 8px; font: inherit; font-size: 13px; color: var(--text);
+  background: none; border: 0; border-radius: 6px; text-align: left; cursor: pointer; }
+/* One highlight, where the focus is: the pointer moves the focus as it moves, so it and the keyboard never show two rows. */
+.pick-item:focus, .pick-level:focus { outline: none; }
+.pick-item:focus, .pick-row.open > .pick-item, .pick-level:focus { background: var(--hover); }
+#convo-pick-menu { width: 248px; }  /* One width for every list it swaps in, so the menu never jumps. */
+#convo-project-menu { position-anchor: --project; right: auto; left: anchor(left); }
+#convo-access-menu { position-anchor: --access; right: auto; left: anchor(left); }
+.pick-item > svg { width: 16px; height: 16px; }
+.pick-item > .pick-end { width: 14px; height: 14px; margin-left: auto; color: var(--muted); }
+.pick-end.more { transform: rotate(-90deg); }
+.pick-item[aria-checked="true"] > .pick-end { color: var(--text); }
+.pick-item[aria-checked="false"] > .pick-end.check { visibility: hidden; }
+.pick-words { display: grid; }
+.pick-note { font-size: 11px; color: var(--muted); }
+/* The back row leads a replaced list; its chevron points the way back. */
+.pick-back { color: var(--muted); font-size: 12px; }
+.pick-back > svg { width: 14px; height: 14px; transform: rotate(90deg); }
+.pick-row:has(> .pick-back) { margin-bottom: 4px; padding-bottom: 4px; border-bottom: 1px solid var(--line-soft); }
+/* A new conversation: no log yet, so the message box sits in the middle of the pane. */
+.convo-pane.fresh .convo-scroll { flex: 0 0 0; }
+.convo-pane.fresh .composer-wrap { margin: auto; }
+.pick-sub { display: none; position: absolute; right: 100%; top: -5px; min-width: 144px; margin: 0; padding: 4px; list-style: none;
+  background: var(--panel); border: 1px solid var(--line); border-radius: 10px; box-shadow: var(--lift); }
+/* A transparent strip bridges the gap to the submenu, so the pointer can cross it. */
+.pick-sub::after { content: ""; position: absolute; top: 0; bottom: 0; left: 100%; width: 8px; }
+.pick-row.open > .pick-sub { display: block; margin-right: 4px; }
+.pick-level[aria-checked="true"] { color: var(--ember); }
+.pick-other { padding: 4px; margin-top: 4px; border-top: 1px solid var(--line-soft); }
+.pick-other input { width: 100%; padding: 6px 8px; font: inherit; font-size: 12px; color: var(--text); background: var(--bg); border: 1px solid var(--line-soft); border-radius: 6px; }
+.pick-other input:focus { outline: none; border-color: var(--muted); }
 .send { width: 28px; height: 28px; border-radius: 50%; border: 0; display: grid; place-items: center; background: var(--text); color: var(--panel); cursor: pointer; flex: none;
   transition: background-color 140ms ease, transform 120ms var(--ease-out); }
 .send:active { transform: scale(0.97); }
@@ -600,7 +634,9 @@ ol.md-list { list-style: decimal; }
 .find-dialog input::-webkit-search-cancel-button { appearance: none; }
 .convo-meta .field-label { font-family: var(--mono); font-size: 11px; text-transform: lowercase; }
 .session-words { display: grid; min-width: 0; gap: 1px; }
-.session-sub { font-family: var(--mono); font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.session-sub { display: flex; align-items: center; gap: 4px; min-width: 0; font-family: var(--mono); font-size: 11px; color: var(--muted); white-space: nowrap; }
+.session-sub .logo { width: 12px; height: 12px; stroke-width: 2; }
+.session-model { overflow: hidden; text-overflow: ellipsis; }
 .session-link { align-items: start; }
 .session-link > .state-dot { margin-top: 8px; }
 .session-link > small { padding-top: 2px; }
