@@ -728,56 +728,122 @@
 
   function composer() {
     const turn = running();
-    const busy = Boolean(turn) || Boolean(state.sending);
+    const busy = Boolean(state.sending);  // While a turn runs, Send still queues one message.
     const status = state.detail && state.detail.status;
-    const fire = dock() ? "asks" : busy ? "working" : status === "cancelled" ? "ash"
+    const fire = dock() ? "asks" : turn || busy ? "working" : status === "cancelled" ? "ash"
       : status === "failed" || status === "interrupted" ? "failed" : "idle";
     $("convo-composer").dataset.fire = fire;
     sparks(fire === "working");
     $("convo-send").disabled = busy || !$("convo-message").value.trim();
-    $("convo-send").setAttribute("aria-label", state.sending ? "Sending…" : state.detail ? `Send to ${agent(state.detail.provider)}` : "Send");
+    // While a turn runs, Send keeps one message to start after it.
+    $("convo-send").setAttribute("aria-label", state.sending ? "Sending…" : !state.detail ? "Send"
+      : `${turn ? "Queue for" : "Send to"} ${agent(state.detail.provider)}`);
     $("convo-send").title = $("convo-send").getAttribute("aria-label");
+    $("convo-send").firstElementChild.firstElementChild.setAttribute("href", turn ? "#i-plus" : "#i-arrow");
+    renderQueued();
     $("convo-stop").hidden = !turn;
     $("convo-publish").disabled = Boolean(turn) || Boolean(state.publishing);
     $("convo-publish").textContent = state.publishing ? "Pushing…" : state.detail?.pr ? "Commit and push" : "Commit and open PR";
     $("convo-message").placeholder = state.detail ? `Message ${agent(state.detail.provider)}` : "";
-    // Without a queue, text written during a reply waits here: say so, so it is never taken for sent.
     const mine = state.drafts.get(state.selected) || {};
     $("convo-hint").textContent = mine.failed && mine.clearing
       ? "Hearth could not remove the message you sent from this conversation's draft. It tries again; if you quit now, the sent message comes back as a draft when you reopen."
       : mine.failed ? "Draft not saved: Hearth did not answer. It stays here and is saved again as you type."
-      : turn && $("convo-message").value.trim()
-      ? "Not sent: Hearth does not queue messages. Send it when this reply finishes · Esc stops the reply"
-      : turn ? "Esc stops the reply · its output so far is kept" : "Drafts stay with their conversation · ⌘↩ sends";
+      : turn ? "⌘↩ queues it for after this reply · Esc stops the reply" : "Drafts stay with their conversation · ⌘↩ sends";
     if (turn) say(`${agent(state.detail.provider)} is replying.`);
     else if (state.detail && state.detail.status === "done") say("Reply finished.");
     else if (state.detail && state.detail.status === "cancelled") say("Stopped. What arrived before Stop is kept here.");
     else if (state.detail && state.detail.status) say(`The last turn ${state.detail.status === "failed" ? "failed" : "was interrupted"}.`);
   }
 
+  function renderQueued() {
+    // The one message waiting for this turn to end, or held after a turn that did not end done, until it starts.
+    const box = $("convo-queued");
+    const queued = state.detail?.queued;
+    const busy = Boolean(running());
+    const key = JSON.stringify([queued || null, busy]);
+    if (box.dataset.key === key) return;
+    box.dataset.key = key;
+    box.hidden = !queued;
+    box.classList.toggle("held", Boolean(queued?.held));
+    if (!queued) return box.replaceChildren();
+    const body = el("div", "queued-body");
+    body.append(el("p", "queued-label", queued.held ? `Held · ${queued.held}` : "Queued"), el("p", "queued-text", queued.message));
+    const actions = el("div", "queued-actions");
+    const buttons = [...(queued.held ? [["Send now", () => sendNow(queued), "btn small primary"]] : []),
+                     ["Edit", () => unqueue(queued, true), "btn small"], ["Cancel", () => unqueue(queued, false), "btn small"]];
+    for (const [label, act, style] of buttons) {
+      const button = el("button", style, label);
+      button.type = "button";
+      button.disabled = label === "Send now" && busy; // Another turn of the keeper's is running.
+      button.addEventListener("click", act);
+      actions.append(button);
+    }
+    box.replaceChildren(body, actions);
+  }
+
+  async function unqueue(queued, edit) {
+    // Edit takes the message back into the message box, ahead of anything typed since.
+    const from = state.selected;
+    try {
+      await api(`sessions/${encodeURIComponent(from)}/unqueue`, {});
+      if (edit && state.selected === from) {
+        const box = $("convo-message");
+        box.value = [queued.message, box.value.trim()].filter(Boolean).join("\n\n");
+        typed(from, box.value);
+        box.focus();
+      }
+      if (state.selected === from) $("convo-send-error").hidden = true;
+    } catch (failure) {
+      if (state.selected !== from) return;
+      $("convo-send-error").hidden = false;
+      $("convo-send-error").textContent = failure.message;
+    }
+    await tick();
+  }
+
+  function sendNow(queued) {
+    // A held message goes as itself: its own ID, model and effort, leaving the message box alone.
+    if (state.sending) return;
+    state.sending = { id: queued.send_id, message: queued.message, at: null, model: queued.model, effort: queued.effort, held: true };
+    send();
+  }
+
   async function send(event) {
-    event.preventDefault();
+    event?.preventDefault();
     const message = $("convo-message").value.trim();
-    if (!message || running() || state.sending) return;
+    if (!state.sending && !message) return;
     // The same ID goes with every retry of this message, so Hearth starts it once however often it arrives.
     state.sending = state.sending || { id: requestId(), message, at: (state.drafts.get(state.selected) || {}).at || 0,
-                                       model: $("convo-turn-model").value.trim(), effort: $("convo-turn-effort").value };
+                                       model: $("convo-turn-model").value.trim(), effort: $("convo-turn-effort").value, queue: Boolean(running()) };
     composer();
-    say(`Sending to ${agent(state.detail.provider)}.`);
+    say(`${state.sending.queue ? "Queueing for" : "Sending to"} ${agent(state.detail.provider)}.`);
     const error = $("convo-send-error");
     const from = state.selected; // The reply may land after the keeper has moved to another conversation.
     const sent = state.sending;
     try {
-      const { session } = await api(`sessions/${encodeURIComponent(from)}/send`,
-                                    { message: sent.message, send: sent.id, draft_at: sent.at, model: sent.model, effort: sent.effort });
+      let session;
+      if (sent.queue) {
+        try {
+          ({ session } = await api(`sessions/${encodeURIComponent(from)}/queue`,
+                                   { message: sent.message, send: sent.id, model: sent.model, effort: sent.effort }));
+        } catch (failure) {
+          if (failure.status !== 409) throw failure;
+          sent.queue = false; // The turn ended meanwhile, so it is sent now, under the same ID.
+        }
+      }
+      if (!sent.queue) {
+        ({ session } = await api(`sessions/${encodeURIComponent(from)}/send`, {
+          message: sent.message, send: sent.id, draft_at: sent.held ? undefined : sent.at, model: sent.model, effort: sent.effort }));
+      }
       if (state.sending === sent) state.sending = null;
       if (state.selected === from) state.choiceFor = null; // Shows what Hearth saved, such as the default for an emptied model.
       // A turn that could not start keeps the text, and so does text typed after pressing Send, which is newer.
       // Only the sent conversation's own draft is cleared; the box on screen changes only if it still shows that draft.
       const draft = state.drafts.get(from);
-      if (session.status !== "failed" && draft && draft.at === sent.at) {
-        // Hearth emptied the saved draft when the turn started; if it could not, the page saves the empty draft as a newer
-        // version, retried like any other save and asked about at quit, so the sent text never comes back.
+      if (!sent.held && (sent.queue || session.status !== "failed") && draft && draft.at === sent.at) {
+        // Hearth emptied the saved draft when the turn started; if it could not, or the message was queued, the page saves the
+        // empty draft as a newer version, retried like any other save and asked about at quit, so the sent text never comes back.
         if (session.draft_cleared === true) Object.assign(draft, { text: "", saved: sent.at });
         else {
           Object.assign(draft, { text: "", at: version(), clearing: true });
