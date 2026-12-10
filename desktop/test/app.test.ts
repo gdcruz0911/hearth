@@ -76,10 +76,16 @@ test("other origins, redirects, new windows, frames, and device permissions are 
   assert.equal(backendLog(home).requests.some((request) => request.path === "/frame"), false);
 });
 
-test("after the backend exits, a server on its old port gets nothing, and a restart uses new secrets", async (t) => {
+test("after the backend exits, its session is revoked and a restart uses new secrets", async (t) => {
   const home = scratch();
   const { app } = await openApp(t, home, fakeBackend);
   const page = await windowShowing(app, "fake dashboard");
+  // Keep the session so it can be probed after the shell replaces the window.
+  const cookiesBefore = await app.evaluate(async ({ BrowserWindow }) => {
+    const session = BrowserWindow.getAllWindows()[0].webContents.session;
+    (globalThis as unknown as { old: Electron.Session }).old = session;
+    return (await session.cookies.get({})).length;
+  });
   await page.evaluate(() => void setInterval(() => fetch("/api/poll").catch(() => {}), 50));  // Like the dashboard's polling.
   const [first] = backendLog(home).secrets;
 
@@ -87,6 +93,14 @@ test("after the backend exits, a server on its old port gets nothing, and a rest
   const imposter = await bindWhenFree(t, first.port);
   await windowShowing(app, "Hearth's backend stopped");
   await pause(500);
+  const revoked = await app.evaluate(async (_electron, origin) => {
+    const old = (globalThis as unknown as { old: Electron.Session }).old;
+    const sent = await old.fetch(`${origin}/api/x`).then(() => "sent", () => "refused");
+    return { sent, cookies: (await old.cookies.get({})).length };
+  }, imposter.origin);
+  assert.equal(cookiesBefore, 1);
+  assert.deepEqual(revoked, { sent: "refused", cookies: 0 });
+
   await app.evaluate(({ Menu }) => Menu.getApplicationMenu()!.items[0].submenu!.items[0].click());
   await windowShowing(app, "fake dashboard");
 
@@ -145,28 +159,4 @@ test("the real dashboard works through the shell, and agent-written text never r
   assert.ok(cookie.length >= 32);
   assert.equal(output().includes(cookie), false, "the real backend's session cookie never appears in the app's or backend's output");
   assert.match(output(), /desktop backend is running/);
-});
-
-test("when the backend exits, its session stops sending and loses its cookie", async (t) => {
-  const home = scratch();
-  const { app } = await openApp(t, home, fakeBackend);
-  await windowShowing(app, "fake dashboard");
-  const [first] = backendLog(home).secrets;
-  // The old window's session, kept here so it can be probed after the shell has replaced the window.
-  await app.evaluate(({ BrowserWindow }) => void ((globalThis as unknown as { old: Electron.Session }).old = BrowserWindow.getAllWindows()[0].webContents.session));
-  const before = await app.evaluate(async () => (await (globalThis as unknown as { old: Electron.Session }).old.cookies.get({})).length);
-
-  process.kill(first.pid, "SIGKILL");
-  const imposter = await bindWhenFree(t, first.port);
-  await windowShowing(app, "Hearth's backend stopped");
-  await pause(300);
-  const after = await app.evaluate(async (_electron, origin) => {
-    const old = (globalThis as unknown as { old: Electron.Session }).old;
-    const sent = await old.fetch(`${origin}/api/x`).then(() => "sent", () => "refused");
-    return { sent, cookies: (await old.cookies.get({})).length };
-  }, `http://127.0.0.1:${first.port}`);
-
-  assert.equal(before, 1);
-  assert.deepEqual(after, { sent: "refused", cookies: 0 });
-  assert.deepEqual(imposter.received, []);
 });
