@@ -440,6 +440,12 @@ pre.turn-text { font-family: var(--mono); font-size: 12px; background: var(--sof
 .send:disabled { opacity: .4; cursor: default; }
 @media (hover: hover) and (pointer: fine) { .send:not(:disabled):hover { background: var(--ember); } }
 .composer-hint { margin: 0; padding: 8px 0 0; font-size: 11px; color: var(--muted); }
+.queued { display: flex; align-items: flex-start; gap: 8px; margin-bottom: 8px; padding: 8px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--soft); }
+.queued-body { flex: 1; min-width: 0; }
+.queued-label { margin: 0; font-size: 11px; color: var(--muted); }
+.queued.held .queued-label { color: var(--attention); }
+.queued-text { margin: 2px 0 0; font-size: 12px; line-height: 1.5; white-space: pre-wrap; word-break: break-word; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.queued-actions { display: flex; gap: 4px; flex: none; }
 .usage-warning { color: var(--attention); }
 .usage-line { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; }
 .usage-window { display: inline-flex; align-items: center; gap: 4px; }

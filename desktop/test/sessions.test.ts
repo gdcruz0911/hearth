@@ -1,5 +1,5 @@
 // ADR-0044: a draft typed in a conversation and quit at once is saved before the backend stops, and is back on reopening;
-// text written while a reply runs stays editable and is never taken for sent, since Hearth does not queue messages.
+// text written while a reply runs is queued to start after it, or held when the reply is stopped.
 
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -149,28 +149,56 @@ test("plan use nobody reported is left out, never shown as 0%, and warns about n
   assert.equal(await page.locator("#convo-usage-warning").isHidden(), true);
 });
 
-test("text written while a reply runs stays editable, says it is not sent, and starts nothing", async (t) => {
-  const home = scratch();
-  const id = conversation(home);
-  fakeClaude(home);
+// Opens the conversation, sends a first message, and queues a second while its reply runs.
+async function queueing(t: import("node:test").TestContext, home: Scratch, id: string) {
   const { app } = await openApp(t, home, realBackend(home.dir), { env: { PATH: "/usr/bin:/bin" } });
   const page = await windowShowing(app, "Live ·");
   await page.evaluate((session) => void (window.location.hash = `#/sessions/${session}`), id);
   const box = page.locator("#convo-message");
   await box.fill("First message");
-  await box.blur();
   await page.getByRole("button", { name: "Send to Claude Code" }).click();
   await page.locator("#convo-stop").waitFor({ state: "visible" });
-
   await box.fill("A second thought");
-  await box.blur();
-  assert.equal(await box.isEditable(), true);
-  assert.match(await page.locator("#convo-hint").textContent() ?? "", /^Not sent: Hearth does not queue messages/);
-  assert.equal(await page.locator("#convo-send").isDisabled(), true);
+  await page.getByRole("button", { name: "Queue for Claude Code" }).click();
+  await page.locator("#convo-queued").getByText("A second thought").waitFor();
+  return { page, box };
+}
 
-  await page.locator("#convo-stop").waitFor({ state: "hidden", timeout: 20_000 });
-  assert.equal(await box.inputValue(), "A second thought");
-  assert.equal(readFileSync(join(home.dir, "home/launches.log"), "utf8"), "launch\n");
+// How many times the fake Claude has started, once that count is reached or after five seconds.
+async function launches(home: Scratch, count: number): Promise<number> {
+  const log = join(home.dir, "home/launches.log");
+  const read = () => existsSync(log) ? readFileSync(log, "utf8").split("\n").filter(Boolean).length : 0;
+  for (let tries = 0; tries < 50 && read() < count; tries++) await pause(100);
+  return read();
+}
+
+test("a message written while a reply runs is queued, shown above the message box, and starts once the reply is done", async (t) => {
+  const home = scratch();
+  const id = conversation(home);
+  fakeClaude(home);
+  const { page, box } = await queueing(t, home, id);
+
+  assert.equal(await box.inputValue(), "");
+  assert.equal(await page.locator("#convo-queued .queued-label").textContent(), "Queued");
+  assert.equal(await launches(home, 1), 1);
+  await page.locator("#convo-queued").waitFor({ state: "hidden", timeout: 20_000 });
+  assert.equal(await launches(home, 2), 2);
+  await page.locator(".convo-turn .said-text", { hasText: "A second thought" }).waitFor();
+});
+
+test("a message queued behind a stopped reply is held, and Send now sends it", async (t) => {
+  const home = scratch();
+  const id = conversation(home);
+  fakeClaude(home);
+  const { page } = await queueing(t, home, id);
+
+  await page.locator("#convo-stop").click();
+  await page.locator("#convo-queued.held").waitFor();
+  assert.equal(await page.locator("#convo-queued .queued-label").textContent(), "Held · You stopped the last turn.");
+  assert.equal(await launches(home, 2), 1);  // Waits out the five seconds: a second launch would show by then.
+  await page.getByRole("button", { name: "Send now" }).click();
+  await page.locator("#convo-queued").waitFor({ state: "hidden" });
+  assert.equal(await launches(home, 2), 2);
 });
 
 // The app's quit dialogs, answered in order, with each question kept for the test.
