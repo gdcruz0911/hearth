@@ -134,13 +134,18 @@ def _antigravity(event: dict) -> list[dict]:
     if kind != "step_update":
         return []
     if step.get("step_type") == "agent_response" and step.get("text_delta"):
-        return [{"kind": "message", "text": step["text_delta"]}]
+        # agy sends a reply only as pieces, the last on the step's DONE (agy 1.5.28); `end` tells the page the reply is whole. In the
+        # 24 probe streams a step with text always ended on a DONE with text; a DONE without text was a thinking-only step.
+        return [{"kind": "delta", "text": step["text_delta"], **({"end": True} if step.get("state") == "DONE" else {})}]
     if step.get("step_type") == "tool":
         info = step.get("tool_info") or {}
         if step.get("state") == "ACTIVE":
             return [{"kind": "tool", "tool": step.get("tool_name"), "text": json.dumps(info.get("parameters") or {})}]
         if step.get("state") == "DONE":
             return [{"kind": "output", "text": info.get("output")}]
+        if step.get("state") == "ERROR":  # A refused or failed tool, such as a denied command.
+            error = info.get("error") if isinstance(info.get("error"), dict) else {}
+            return [{"kind": "output", "text": error.get("message") or "The tool failed.", "error": True}]
     return []
 
 

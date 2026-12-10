@@ -16,6 +16,7 @@ import re
 import subprocess
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from . import roles, tasks, usage
@@ -23,10 +24,13 @@ from . import roles, tasks, usage
 KIND = "session"
 # Any command without asking, edit in the session's own worktree, or read it only; each names its table, in tasks except FULL_ACCESS.
 MODES = {"full": "FULL_ACCESS", "edit": "PROVIDERS", "read": "REVIEWERS"}
-PROVIDERS = ("claude", "codex")  # Resume, stop, and restrictions checked in real runs on 2026-10-13; agy is not.
+# Resume, stop, and restrictions checked in real runs: Claude and Codex on 2026-10-13, agy 1.5.28 on 2026-12-10 (ADR-0052).
+PROVIDERS = ("claude", "codex", "antigravity")
 # Hearth checks effort itself: on 2026-11-06 Claude Code 2.1.283 dropped an unknown --effort with only a warning, and Codex 0.163.0
 # ran a level its catalog does not list for that model. Codex's list for a model it names comes from that catalog; this is its fallback.
-EFFORTS = {"claude": ("low", "medium", "high", "xhigh", "max"), "codex": ("low", "medium", "high", "xhigh", "max", "ultra")}
+EFFORTS = {"claude": ("low", "medium", "high", "xhigh", "max"), "codex": ("low", "medium", "high", "xhigh", "max", "ultra"),
+           "antigravity": ("none", "low", "medium", "high", "xhigh", "max")}  # agy 1.5.28's own list of valid --effort values.
+AGY_EFFORT = re.compile(r"(.+)-(none|low|medium|high|xhigh|max)$")  # agy names each effort as its own model id, gemini-4-neon-high.
 # shortcut: Claude Code has no command that lists models, so its current versions are written here; update on a Claude release.
 CLAUDE_MODELS = {"claude-fable-5-2": "Fable 5.2", "claude-opus-5-5": "Opus 5.5", "claude-sonnet-5-5": "Sonnet 5.5", "claude-haiku-5-5": "Haiku 5.5"}
 MODEL_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/\[\]-]{0,79}")  # It follows a flag in the argv, so it never starts with a dash.
@@ -36,7 +40,7 @@ MESSAGE_LIMIT = 20_000
 SEND_ID = re.compile(r"^[A-Za-z0-9_-]{8,64}$")
 TIMEOUT_SECONDS = 1800
 UNTRACKED_LIMIT = 200  # New files the Changes view lists; more are counted, not shown.
-WARNINGS = re.compile(r"\[claude-code:[a-z_]+\][^\n]*|unrecognized_model[^\n]*")
+WARNINGS = re.compile(r"\[claude-code:[a-z_]+\][^\n]*|unrecognized_model[^\n]*|jetski: no output produced")
 CHECK = "check"  # ADR-0047: the role of the run in which Hearth runs the project's check after a Codex turn, outside the sandbox.
 SUMMARY_LINES = 20  # Lines of that check's output that open the keeper's next message.
 # ADR-0049: a Claude conversation that edits runs with the keeper's own Claude setup (settings, CLAUDE.md, skills, plugins, MCP,
@@ -51,6 +55,12 @@ CONVERSATION = {"claude": ["claude", "{options}", "-p", "--output-format", "stre
 FULL_ACCESS = {"claude": ["claude", "{options}", "-p", "--output-format", "stream-json", "--verbose", "--permission-mode", "bypassPermissions",
                           "--disallowedTools", CONVERSATION["claude"][-1]],
                "codex": ["danger-full-access" if part == "workspace-write" else part for part in tasks.PROVIDERS["codex"]]}
+# ADR-0052: Gemini conversations, through agy with the keeper's own agy setup. The message goes on stdin as one stream-json line.
+# Edit and read deny every command, sandboxed or not, since the keeper's allow list would run some outside agy's sandbox; edit
+# writes only in the worktree (agy refuses a write outside it headless), and read writes nowhere in it. Full access is unprobed.
+GEMINI = {mode: ["agy", "{options}", "--input-format", "stream-json", "--output-format", "stream-json", "--print=", *flags]
+          for mode, flags in (("full", ["--dangerously-skip-permissions"]), ("edit", ["--mode", "accept-edits", "--settings", "{settings}"]),
+                              ("read", ["--mode", "plan", "--settings", "{settings}"]))}
 AGENT_CONFIG = (".claude", ".mcp.json")  # What a full-setup turn loads from the worktree, so the agent must not change it.
 
 # ADR-0045: an approved command runs in Claude Code's sandbox, never as the keeper, and a turn fails rather than run without it.
@@ -76,8 +86,9 @@ _quitting = False  # Set under _active_lock when the backend stops, so no check 
 _streams: dict[str, dict] = {}  # Session ID to its stream-json turn: the process, and each pending request's input and timer.
 _stdin_lock = threading.Lock()  # One writer to an agent's stdin at a time, and never a write after its close.
 _create_lock = threading.Lock()  # A retry arriving while the first request still runs must find the conversation it made.
-_catalog: dict[str, tuple[float, list[dict]]] = {}  # Codex's program path to when it was read and the models it listed.
-_catalog_lock = threading.Lock()
+_catalog: dict[str, tuple[float, list[dict]]] = {}  # A CLI's program path to when its catalog was read and the models it listed.
+_catalog_locks: dict[str, threading.Lock] = {}  # One per program, so one CLI's slow listing never waits on another's.
+_catalog_lock = threading.Lock()  # Guards _catalog_locks only.
 
 
 class LaunchRefused(Exception):
@@ -96,6 +107,11 @@ def options() -> dict:
     """What a new chat offers: each project's allowed session CLIs and default models, and each CLI's models and effort levels."""
     # Before any project is added the form says how to add one, rather than the whole view failing.
     projects = tasks._projects() if (tasks._home() / "projects.json").exists() else {}
+    # Read at the same time: on a fresh backend each takes up to CATALOG_TIMEOUT, and the first listing waits for both; before the
+    # defaults, since a project's default Gemini model comes from agy's. agy's, a network call, only when a project offers Gemini.
+    offered = any("antigravity" in project.get("providers", []) for project in projects.values())
+    with ThreadPoolExecutor(2) as pool:
+        codex, gemini = pool.map(_models, ("codex", "antigravity")) if offered else (_models("codex"), [])
     found = {}
     for name, project in projects.items():
         allowed = [provider for provider in project.get("providers", []) if provider in PROVIDERS]
@@ -103,24 +119,45 @@ def options() -> dict:
     return {"projects": found, "modes": list(MODES),
             "agents": {"claude": {"models": [{"id": model, "name": name, "efforts": list(EFFORTS["claude"]), "default_effort": None,
                                               "current": True} for model, name in CLAUDE_MODELS.items()], "efforts": list(EFFORTS["claude"])},
-                       "codex": {"models": _codex_models(), "efforts": list(EFFORTS["codex"])}}}
+                       "codex": {"models": codex, "efforts": list(EFFORTS["codex"])},
+                       "antigravity": {"models": gemini, "efforts": list(EFFORTS["antigravity"])}}}
 
 
-def _codex_models() -> list[dict]:
-    """The models `codex debug models` offers this account, with each one's effort levels; none when Codex cannot say, so the
-    picker falls back to the project's default, recently used models, and typing a name. Checked on Codex 0.163.0, 2026-11-06."""
-    program = tasks.PROVIDERS["codex"][0]
+def _models(provider: str) -> list[dict]:
+    """The models the CLI offers this account, with each one's effort levels; none when it cannot say, so the picker falls back to
+    the project's default, recently used models, and typing a name. Codex's from `codex debug models` (Codex 0.163.0, 2026-11-06),
+    agy's from `agy models` (agy 1.5.28, 2026-12-10)."""
+    program = GEMINI["edit"][0] if provider == "antigravity" else tasks.PROVIDERS["codex"][0]
+    command, parse = ([program, "models"], _parse_agy_catalog) if provider == "antigravity" else ([program, "debug", "models"], _parse_catalog)
     with _catalog_lock:
+        lock = _catalog_locks.setdefault(program, threading.Lock())
+    with lock:
         read_at, models = _catalog.get(program, (None, []))
         if read_at is not None and time.monotonic() - read_at < CATALOG_SECONDS:
             return models
         try:
-            listed = subprocess.run([program, "debug", "models"], capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=CATALOG_TIMEOUT)
-            models = _parse_catalog(listed.stdout) if listed.returncode == 0 else []
+            listed = subprocess.run(command, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=CATALOG_TIMEOUT)
+            models = parse(listed.stdout) if listed.returncode == 0 else []
         except (OSError, subprocess.SubprocessError, ValueError):
             models = []
         _catalog[program] = (time.monotonic(), models)
         return models
+
+
+def _parse_agy_catalog(text: str) -> list[dict]:
+    """`agy models` prints one `id<TAB>Display Name (Effort)` line per model and effort; this groups them into one model each, with
+    its display name and efforts. Ids without an effort (the Orchestrators) and Claude models, which Claude Code runs, are left out."""
+    models: dict[str, dict] = {}
+    for line in text.splitlines():
+        slug, _, label = line.partition("\t")
+        found, name = AGY_EFFORT.fullmatch(slug.strip()), re.fullmatch(r"(.+?) \([^()]+\)", label.strip())
+        if not found or not name or not MODEL_NAME.fullmatch(found.group(1)) or found.group(1).startswith("claude"):
+            continue
+        row = models.setdefault(found.group(1), {"id": found.group(1), "name": name.group(1), "efforts": [], "default_effort": None, "current": True})
+        row["efforts"].append(found.group(2))
+    for row in models.values():
+        row["efforts"].sort(key=EFFORTS["antigravity"].index)
+    return list(models.values())
 
 
 def _parse_catalog(text: str) -> list[dict]:
@@ -144,7 +181,7 @@ def _parse_catalog(text: str) -> list[dict]:
 
 
 def _efforts(provider: str, model: str | None) -> list[str]:
-    listed = next((row["efforts"] for row in _codex_models() if row["id"] == model), None) if provider == "codex" else None
+    listed = next((row["efforts"] for row in _models(provider) if row["id"] == model), None) if provider in ("codex", "antigravity") else None
     return listed or list(EFFORTS[provider])
 
 
@@ -153,6 +190,8 @@ def _choice(project: str, provider: str, model: str | None, effort: str) -> tupl
     model = (model or "").strip() or _default_model(project, provider)
     if model and not MODEL_NAME.fullmatch(model):
         raise SessionError("A model name starts with a letter or digit, and has only letters, digits, and . _ : / [ ] -")
+    if provider == "antigravity" and model and (found := AGY_EFFORT.fullmatch(model)):
+        model = found.group(1)  # agy refuses an id naming one effort with --effort naming another (agy 1.5.28), so effort goes apart.
     allowed = _efforts(provider, model)
     if effort not in allowed:
         raise SessionError(f"{model or 'This model'} does not offer {effort} effort. Choose one of: {', '.join(allowed)}.")
@@ -617,13 +656,17 @@ def summary(task: dict, turns: bool = False) -> dict:
     if turns:
         if found["mode"] == "full":
             check = None
-            description = ("Full access: your own Claude setup. It runs any command as you, without asking and without a sandbox."
-                           if found["provider"] == "claude" else "Full access: Codex runs any command as you, without asking and without a sandbox.")
+            name = {"claude": "your own Claude setup. It", "codex": "Codex", "antigravity": "your own Gemini setup. It"}[found["provider"]]
+            description = f"Full access: {name} runs any command as you, without asking and without a sandbox."
         elif found["provider"] == "claude":
             check = tasks._projects().get(task["project"], {}).get("turn_check") if found["mode"] == "edit" else None
             description = ("Your own Claude setup, inside this worktree. A shell command asks you first and runs in Claude Code's sandbox, "
                            "except read-only ones." if found["mode"] == "edit" else "Read and search files only. Shell commands are unavailable.")
             description += " Without asking:" if check else ""
+        elif found["provider"] == "antigravity":
+            check = None
+            description = ("Your own Gemini setup, editing files in this worktree only. Shell commands are unavailable."
+                           if found["mode"] == "edit" else "Read and search files only. Shell commands are unavailable.")
         else:
             check = None
             sandbox = "workspace-write" if found["mode"] == "edit" else "read-only"
@@ -659,7 +702,8 @@ def _launch(task: dict, task_dir: Path, record: dict, message: str, instructions
     settings, project = task["session"], tasks._projects()[task["project"]]
     full = _full_setup(settings)
     table = FULL_ACCESS if settings["mode"] == "full" else getattr(tasks, MODES[settings["mode"]])
-    template = CONVERSATION[settings["provider"]] if full else table[settings["provider"]]
+    gemini = settings["provider"] == "antigravity"
+    template = CONVERSATION[settings["provider"]] if full else GEMINI[settings["mode"]] if gemini else table[settings["provider"]]
     if full:
         if excluded := _excluded_commands(Path(task["worktree"])):
             raise LaunchRefused(f"sandbox_excluded_commands: {excluded} sets sandbox.excludedCommands, and Claude Code runs an excluded "
@@ -668,13 +712,18 @@ def _launch(task: dict, task_dir: Path, record: dict, message: str, instructions
         if len(guard) > GUARD_LIMIT:
             raise LaunchRefused(f"git_guard_too_large: {len(guard)} paths in the repository's .git would need protecting, over the limit "
                                 f"of {GUARD_LIMIT}. Next: run git gc in the project's folder, then send again.")
-        claude_settings = json.dumps({"sandbox": {**SANDBOX, "filesystem": {"denyWrite": guard}}})
+        cli_settings = json.dumps({"sandbox": {**SANDBOX, "filesystem": {"denyWrite": guard}}})
         if not project.get("turn_check"):  # ADR-0046: only the check that works inside the sandbox runs without asking.
             template = [part for part in template if part not in ("--allowedTools", "Bash({check} *)")]
+    elif gemini:  # ADR-0052: merged with the keeper's own agy settings, where a deny wins over any allow.
+        denied = ["command(*)"] + ([f"write_file({task['worktree']})"] if settings["mode"] == "read" else [])
+        cli_settings = json.dumps({"permissions": {"deny": denied}})
     else:
-        claude_settings = tasks._claude_settings(Path(task["worktree"]))
+        cli_settings = tasks._claude_settings(Path(task["worktree"]))
+    # With no model (agy's catalog could not be read), no effort either: agy's own default may name an effort that conflicts with it.
+    effort = None if gemini and not settings["model"] else settings["effort"]
     argv = tasks._argv(template, settings["provider"], message, (project.get("turn_check") if full else project.get("check")) or "true",
-                       settings["model"], settings["effort"], settings=claude_settings)
+                       settings["model"], effort, settings=cli_settings)
     if instructions:
         argv[argv.index("--json") + 1:argv.index("--json") + 1] = ["-c", f"developer_instructions={json.dumps(instructions)}"]  # A TOML string.
     argv = _resumable(argv, settings["provider"], settings["cli_session"], asks=full)
@@ -699,7 +748,7 @@ def _launch(task: dict, task_dir: Path, record: dict, message: str, instructions
         events.close()
         errors.close()
     if not full:
-        process.stdin.write(message)
+        process.stdin.write(json.dumps({"event": "user", "message": {"content": message}}) + "\n" if gemini else message)
         process.stdin.close()
         return process
     # ADR-0045: the turn's stdin stays open for answers to its command requests, and its stdout is read here, line by line.
@@ -916,6 +965,8 @@ def _resumable(argv: list[str], provider: str, cli_session: str | None, asks: bo
             argv[1:1] = ["--resume", cli_session]
         if asks:  # ADR-0045: permission prompts come to Hearth as control requests; without the second flag they are refused unseen.
             argv += ["--input-format", "stream-json", "--permission-prompt-tool", "stdio"]
+    elif provider == "antigravity" and cli_session:
+        argv[1:1] = ["--conversation", cli_session]
     elif provider == "codex" and cli_session:
         # `codex exec resume` has no --sandbox flag; the same mode goes through -c, which held on 2026-10-13's real runs.
         index = argv.index("--sandbox")
@@ -1021,7 +1072,8 @@ def _settle(task_dir: Path, exit_code: int | None = None, pid: int | None = None
             record["error"] = f"claude_protocol_changed: {record['protocol_error']}. Next: update Hearth, or start a read-only conversation."
         elif outcome == "failed":
             record["error"] = parsed["error"] or (errors.strip().splitlines() or [f"Exit code {exit_code}"])[-1][:500]
-            record["model_refused"] = "model_not_found" in text or "unrecognized_model" in errors  # Each CLI's word, seen on 2026-11-06.
+            # Each CLI's word: Claude's and Codex's seen on 2026-11-06, agy's on 2026-12-10.
+            record["model_refused"] = "model_not_found" in text or "unrecognized_model" in errors or "not recognized as a known model" in errors
         if record["provider"] == "codex":
             record["model_used"], record["sandbox_used"] = _codex_context(task_dir, parsed["session_id"])
         else:
@@ -1147,14 +1199,17 @@ def _git_guard(task: dict) -> list[str]:
 
 
 def _denied(text: str) -> list[str] | None:
-    """What Claude Code refused in a turn because nobody could approve it, from its result line: each tool with the command,
-    path, or URL it asked for, once."""
+    """What the CLI refused in a turn because nobody could approve it, from its result line, once each: for Claude Code each tool
+    with the command, path, or URL it asked for; agy names only the kind of tool."""
     found = []
     for line in text.splitlines():
         try:
             event = json.loads(line)
         except ValueError:
             continue
+        if isinstance(event, dict) and event.get("event") == "result" and isinstance(event.get("result"), dict):  # agy's, by tool kind.
+            found += [str(item.get("display_name") or item.get("action"))[:120] for item in event["result"].get("denied_actions") or []
+                      if isinstance(item, dict) and (item.get("display_name") or item.get("action"))]
         if isinstance(event, dict) and event.get("type") == "result":
             for item in event.get("permission_denials") or []:
                 if isinstance(item, dict) and item.get("tool_name"):
@@ -1204,7 +1259,10 @@ def _default_model(project: str, provider: str) -> str | None:
         implement = (roles.load(tasks._home(), project).get("implement") or [{}])[0]
     except roles.RolesError:
         implement = {}
-    return (implement.get("model") if implement.get("provider") == provider else None) or tasks._model(provider, "implement")
+    chosen = (implement.get("model") if implement.get("provider") == provider else None) or tasks._model(provider, "implement")
+    if provider == "antigravity":  # agy's own default may name an effort that conflicts with --effort, so name one, without its effort.
+        chosen = AGY_EFFORT.sub(r"\1", chosen) if chosen else next((row["id"] for row in _models(provider)), None)
+    return chosen
 
 
 def _draft(task_dir: Path) -> dict:
