@@ -132,9 +132,11 @@ test("the real dashboard works through the shell, and agent-written text never r
     injected: document.querySelectorAll("main img[src='x'], main script").length,
   }));
   await page.evaluate(() => void (window.location.hash = "#/tasks/20261009-120001"));
-  await windowShowing(app, "pull request #7");
+  // The first task shows the same text, so wait for this task's own link before clicking it.
+  const link = 'a[href="https://github.com/gdcruz0911/hearth/pull/7"]';
+  await page.locator(link).waitFor();
   // Clicked from the page: Playwright's own click would wait for the navigation the app refuses.
-  await page.evaluate(() => [...document.querySelectorAll("a")].find((link) => link.textContent === "pull request #7")!.click());
+  await page.evaluate((link) => document.querySelector<HTMLAnchorElement>(link)!.click(), link);
   await pause(500);
 
   assert.deepEqual(unsafe, { hrefs: [], injected: 0 });
