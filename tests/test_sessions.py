@@ -1919,9 +1919,30 @@ class SessionChoiceTests(SessionTestCase):
 
     def test_options_list_each_clis_models_and_efforts(self) -> None:
         agents = sessions.options()["agents"]
-        self.assertEqual(agents["codex"]["models"], [{"id": "gpt-big", "efforts": ["low", "ultra"]}, {"id": "gpt-small", "efforts": ["low", "medium"]}])
-        self.assertEqual([row["id"] for row in agents["claude"]["models"]], ["fable", "opus", "sonnet", "haiku"])
+        self.assertEqual(agents["codex"]["models"], [
+            {"id": "gpt-big", "name": "gpt-big", "efforts": ["low", "ultra"], "default_effort": None, "current": True},
+            {"id": "gpt-small", "name": "gpt-small", "efforts": ["low", "medium"], "default_effort": None, "current": True}])
+        self.assertEqual(agents["claude"]["models"], [{"id": alias, "name": alias.capitalize(), "efforts": ["low", "medium", "high", "xhigh", "max"],
+                                                       "default_effort": None, "current": True} for alias in ("fable", "opus", "sonnet", "haiku")])
         self.assertEqual(agents["claude"]["efforts"], ["low", "medium", "high", "xhigh", "max"])
+
+    def test_the_codex_catalog_names_ranks_and_marks_older_models(self) -> None:
+        def row(slug, **fields):
+            return {"slug": slug, "visibility": "list", "supported_reasoning_levels": [{"effort": "low"}, {"effort": "high"}], **fields}
+        catalog = json.dumps({"models": [
+            row("unranked-a", display_name=["not", "a", "name"], priority="1", description=None),
+            row("old", display_name="Old One", priority=3, description="Legacy model for coding.", default_reasoning_level="high"),
+            row("prev", display_name="  ", priority=2, description="previous generation model.", default_reasoning_level="max"),
+            row("unranked-b", display_name="B", priority=True, default_reasoning_level=None),
+            row("unranked-c", display_name=None, priority=None),
+            row("new", display_name="New One", priority=1, description="Efficient model.", default_reasoning_level="low")]})
+        self.assertEqual(sessions._parse_catalog(catalog), [
+            {"id": "new", "name": "New One", "efforts": ["low", "high"], "default_effort": "low", "current": True},
+            {"id": "prev", "name": "prev", "efforts": ["low", "high"], "default_effort": None, "current": False},
+            {"id": "old", "name": "Old One", "efforts": ["low", "high"], "default_effort": "high", "current": False},
+            {"id": "unranked-a", "name": "unranked-a", "efforts": ["low", "high"], "default_effort": None, "current": True},
+            {"id": "unranked-b", "name": "B", "efforts": ["low", "high"], "default_effort": None, "current": True},
+            {"id": "unranked-c", "name": "unranked-c", "efforts": ["low", "high"], "default_effort": None, "current": True}])
 
     def test_the_codex_catalog_is_read_once_and_a_broken_one_falls_back(self) -> None:
         real = subprocess.run

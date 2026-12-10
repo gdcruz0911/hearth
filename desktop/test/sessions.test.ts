@@ -635,9 +635,17 @@ test("the model menu picks a model and effort by keyboard, they go with the mess
   await trigger.click();
   const menu = page.getByRole("menu", { name: "Model and effort" });
   await menu.waitFor();
-  assert.deepEqual(await menu.locator(".pick-item .pick-name").allTextContents(), ["Fable", "Opus", "Sonnet", "Haiku", "Sonnet 5.5"]);
-  await page.keyboard.press("ArrowDown");  // From Sonnet 5.5, the current choice, around to Fable, then on to Opus and Sonnet.
-  await page.keyboard.press("ArrowDown");
+  // The current models, then More models naming the chosen one: the project's default is a pinned version, not an alias.
+  const names = async () => menu.locator(".pick-item .pick-name").allTextContents();
+  assert.deepEqual(await names(), ["Fable", "Opus", "Sonnet", "Haiku", "More models"]);
+  assert.equal(await menu.locator("[data-drill] .pick-effort").textContent(), "Sonnet 5.5");
+  for (let step = 0; step < 4; step++) await page.keyboard.press("ArrowDown");  // From Fable to More models.
+  await page.keyboard.press("ArrowRight");  // Replaces the list with the older ones, behind a way back.
+  await menu.locator(".pick-back").waitFor();
+  assert.deepEqual(await names(), ["More models", "Sonnet 5.5"]);
+  assert.equal(await menu.locator('.pick-item[aria-checked="true"] .pick-name').textContent(), "Sonnet 5.5");
+  await page.keyboard.press("ArrowLeft");  // Back to the current models, on the first.
+  await menu.locator(".pick-back").waitFor({ state: "detached" });
   await page.keyboard.press("ArrowDown");
   await page.keyboard.press("ArrowDown");
   await page.keyboard.press("ArrowRight");
@@ -666,28 +674,33 @@ test("the model menu picks a model and effort by keyboard, they go with the mess
   assert.equal(await page.locator(".convo-turn .turn-meta .badge").first().textContent(), "done");
 });
 
-test("the model menu offers each Codex model only the efforts Codex lists for it", async (t) => {
+test("the model menu shows Codex's own names, its current models first, and only the efforts Codex lists for each", async (t) => {
   const home = scratch();
   conversation(home);
   const env = { PATH: "/usr/bin:/bin", HOME: join(home.dir, "home"), HEARTH_HOME: join(home.dir, "hearth"), PYTHONPATH: join(repo, "src") };
   const id = execFileSync(python, ["-c", "from hearth.workbench import sessions; print(sessions.create('demo', 'codex', 'full', 'gpt-fast', 'low', 'request-codex-01')['id'])"],
                           { env }).toString().trim();
-  // The only Codex the app can find, and all it does is list two models with different effort levels.
+  // The only Codex the app can find, and all it does is list three models: two current, out of order, and one legacy.
   const bin = join(home.dir, "home/.local/bin");
   mkdirSync(bin, { recursive: true });
   const level = (effort: string) => ({ effort });
-  const catalog = { models: [{ slug: "gpt-fast", visibility: "list", supported_reasoning_levels: ["low", "medium"].map(level) },
-                             { slug: "gpt-deep", visibility: "list", supported_reasoning_levels: ["medium", "high", "ultra"].map(level) }] };
+  const catalog = { models: [
+    { slug: "gpt-deep", display_name: "GPT Deep", priority: 2, description: "Model for complex work.", visibility: "list",
+      default_reasoning_level: "high", supported_reasoning_levels: ["medium", "high", "ultra"].map(level) },
+    { slug: "gpt-old", display_name: "GPT Old", priority: 3, description: "Legacy model for coding.", visibility: "list",
+      supported_reasoning_levels: ["low", "medium"].map(level) },
+    { slug: "gpt-fast", display_name: "GPT Fast", priority: 1, description: "Fast model.", visibility: "list",
+      supported_reasoning_levels: ["low", "medium"].map(level) }] };
   writeFileSync(join(bin, "codex"), `#!/bin/sh\ncat <<'JSON'\n${JSON.stringify(catalog)}\nJSON\n`);
   chmodSync(join(bin, "codex"), 0o755);
   const { app } = await openApp(t, home, realBackend(home.dir), { env: { PATH: "/usr/bin:/bin" } });
   const page = await windowShowing(app, "Live ·");
   await page.evaluate((session) => void (window.location.hash = `#/sessions/${session}`), id);
 
-  await page.locator("#convo-pick").filter({ hasText: "gpt-fast" }).waitFor();
+  await page.locator("#convo-pick").filter({ hasText: "GPT Fast" }).waitFor();
   await page.locator("#convo-pick").click();
   const menu = page.getByRole("menu", { name: "Model and effort" });
-  assert.deepEqual(await menu.locator(".pick-item .pick-name").allTextContents(), ["gpt-fast", "gpt-deep"]);
+  assert.deepEqual(await menu.locator(".pick-item .pick-name").allTextContents(), ["GPT Fast", "GPT Deep", "More models"]);
   const efforts = async (model: string) => {
     // By keyboard: a pointer's hover never registers in a test window that is not in front.
     await menu.locator(".pick-item", { hasText: model }).focus();
@@ -698,10 +711,15 @@ test("the model menu offers each Codex model only the efforts Codex lists for it
     await page.keyboard.press("ArrowLeft");
     return levels;
   };
-  assert.deepEqual(await efforts("gpt-fast"), ["Low", "Medium"]);
-  assert.deepEqual(await efforts("gpt-deep"), ["Medium", "High", "Ultra"]);
-  // Low is not one of gpt-deep's levels, so its row offers it at medium.
-  assert.equal(await menu.locator(".pick-item", { hasText: "gpt-deep" }).locator(".pick-effort").textContent(), "Medium");
+  assert.deepEqual(await efforts("GPT Fast"), ["Low", "Medium"]);
+  assert.deepEqual(await efforts("GPT Deep"), ["Medium", "High", "Ultra"]);
+  // Picked by its row, GPT Deep starts at the effort Codex gives it, not at the low chosen for GPT Fast.
+  await menu.locator(".pick-item", { hasText: "GPT Deep" }).click();
+  assert.equal(await page.locator("#convo-pick").getAttribute("aria-label"), "Codex GPT Deep, high effort");
+  await page.locator("#convo-pick").click();
+  await menu.locator("[data-drill]").click();
+  await menu.locator(".pick-back").waitFor();
+  assert.deepEqual(await menu.locator(".pick-item .pick-name").allTextContents(), ["More models", "GPT Old"]);
 });
 
 test("a new conversation is the message box: its choices sit on it, and the first message creates and sends it", async (t) => {
@@ -722,8 +740,11 @@ test("a new conversation is the message box: its choices sit on it, and the firs
 
   await page.locator("#convo-pick").click();
   const menu = page.getByRole("menu", { name: "Model and effort" });
-  assert.deepEqual(await menu.getByRole("group").evaluateAll((groups) => groups.map((group) => group.getAttribute("aria-label"))), ["Claude Code", "Codex"]);
-  await menu.getByRole("group", { name: "Claude Code" }).getByRole("menuitemradio", { name: /Haiku/ }).click();
+  // A new conversation's menu opens on the agents the project allows, each naming its current pick; one replaces the list.
+  assert.deepEqual(await menu.locator(".pick-item .pick-name").allTextContents(), ["Claude", "GPT"]);
+  await menu.getByRole("menuitem", { name: /Claude/ }).click();
+  await menu.locator(".pick-back").waitFor();
+  await menu.getByRole("menuitemradio", { name: /Haiku/ }).click();
   assert.equal(await page.locator("#convo-pick").getAttribute("aria-label"), "Claude Code Haiku, medium effort");
 
   const before = (await page.evaluate(() => window.location.hash));

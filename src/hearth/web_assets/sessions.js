@@ -185,6 +185,8 @@
   function modelName(id, model) {
     // Claude's aliases and full names read as words ("opus" as Opus, "claude-sonnet-5-5" as Sonnet 5.5); anything else as typed.
     if (!model) return "Default";
+    const named = catalog(id).find((row) => row.id === model)?.name;
+    if (named) return named;
     const claude = id === "claude" && /^(?:claude-)?([a-z]+)(?:-(\d+)-(\d+))?$/.exec(model);
     return claude ? `${claude[1][0].toUpperCase()}${claude[1].slice(1)}${claude[2] ? ` ${claude[2]}.${claude[3]}` : ""}` : model;
   }
@@ -224,63 +226,127 @@
     return li;
   }
 
-  function modelRows(id) {
-    const info = ((state.options || {}).agents || {})[id] || {};
-    const models = (info.models || []).map((row) => row.id);
-    // A conversation's own model, or a new one's project default, is listed even when the CLI does not name it; the default
-    // row stands for it only when there is none, since an empty model is the project's default.
-    const base = state.detail ? state.detail.model : state.options.projects[state.fresh.project].models[id];
-    for (const extra of [base, id === provider() ? state.choice.model : null]) if (extra && !models.includes(extra)) models.push(extra);
-    if (!base) models.push("");
-    return models.map((model) => {
-      const current = id === provider() && model === state.choice.model;
-      const runs = current ? state.choice.effort : effortFor(id, model);
-      const item = menuItem("pick-item", current, logo(id), el("span", "pick-name", modelName(id, model)), el("span", "pick-effort", effortName(runs)),
-                            icon(current ? "check" : "chevron"));
-      item.lastElementChild.classList.add("pick-end", current ? "check" : "more");
-      item.setAttribute("aria-haspopup", "menu");
-      item.addEventListener("click", () => choose(id, model, runs));
-      const li = option(item);
-      // The pointer and the keyboard share one place, as in a native menu: pointing at a row focuses it and closes the
-      // submenu the arrows opened on another row, so only one row is ever highlighted.
-      li.addEventListener("pointerenter", () => {
-        li.closest(".pick-menu").querySelectorAll(".pick-row.open").forEach((open) => open !== li && open.classList.remove("open"));
-        item.focus({ preventScroll: true });
-      });
-      const sub = el("ul", "pick-sub");
-      sub.setAttribute("role", "menu");
-      sub.setAttribute("aria-label", `${modelName(id, model)} effort`);
-      sub.append(...levelsFor(id, model).map((level) => {
-        const pick = menuItem("pick-level", current && level === state.choice.effort, el("span", "pick-name", effortName(level)));
-        if (level === runs) pick.dataset.runs = "";  // The arrows open the submenu here, on the effort the row shows.
-        pick.addEventListener("click", () => choose(id, model, level));
-        pick.addEventListener("pointerenter", () => pick.focus({ preventScroll: true }));
-        const li = el("li");
-        li.setAttribute("role", "none");
-        li.append(pick);
-        return li;
-      }));
-      li.append(sub);
-      return li;
-    });
+  // The model menu shows one list at a time, and each list replaces the last: the agents (a new conversation only), one
+  // agent's current models, or its older ones under More models. A model's efforts open beside it on hover or Right.
+  const PANEL_NAMES = { claude: "Claude", codex: "GPT" };
+  let panel = { id: null, more: false };
+
+  const catalog = (id) => (((state.options || {}).agents || {})[id] || {}).models || [];
+
+  function offered() {
+    if (state.detail) return [state.detail.provider];
+    return state.fresh?.provider ? state.options.projects[state.fresh.project].providers : [];
   }
 
-  function buildModels() {
-    const ids = state.detail ? [state.detail.provider] : state.fresh?.provider ? state.options.projects[state.fresh.project].providers : [];
-    if (!ids.length) return false;
-    const parts = ids.length === 1 ? modelRows(ids[0]) : ids.map((id) => {
-      const group = el("ul", "pick-group");
-      group.setAttribute("role", "group");
-      group.setAttribute("aria-label", agent(id));
-      const head = el("li", "pick-group-head");
-      head.setAttribute("aria-hidden", "true");
-      head.append(logo(id), el("span", "", agent(id)));
-      group.append(head, ...modelRows(id));
-      const li = el("li");
-      li.setAttribute("role", "none");
-      li.append(group);
-      return li;
+  function modelRow(id, model) {
+    const current = id === provider() && model === state.choice.model;
+    const row = catalog(id).find((item) => item.id === model);
+    const levels = levelsFor(id, model);
+    // A model starts at the effort chosen for it, else at the CLI's own default for it, else at what is chosen now.
+    const runs = current ? state.choice.effort : levels.includes(row?.default_effort) ? row.default_effort : effortFor(id, model);
+    const item = menuItem("pick-item", current, el("span", "pick-name", modelName(id, model)), icon(current ? "check" : "chevron"));
+    item.lastElementChild.classList.add("pick-end", current ? "check" : "more");
+    item.setAttribute("aria-haspopup", "menu");
+    item.addEventListener("click", () => choose(id, model, runs));
+    const li = option(item);
+    // The pointer and the keyboard share one place, as in a native menu: moving onto a row focuses it and closes the
+    // submenu the arrows opened on another row, so only one row is ever highlighted. Moving, not entering: a list swapped in
+    // under a resting pointer takes nothing from the keyboard.
+    li.addEventListener("pointermove", () => {
+      if (li.classList.contains("open")) return;
+      li.closest(".pick-menu").querySelectorAll(".pick-row.open").forEach((open) => open.classList.remove("open"));
+      li.classList.add("open");  // Pointing at a model shows its efforts, as hovering a native submenu row does.
+      item.focus({ preventScroll: true });
     });
+    const sub = el("ul", "pick-sub");
+    sub.setAttribute("role", "menu");
+    sub.setAttribute("aria-label", `${modelName(id, model)} effort`);
+    sub.append(...levels.map((level) => {
+      const pick = menuItem("pick-level", current && level === state.choice.effort, el("span", "pick-name", effortName(level)));
+      if (level === runs) pick.dataset.runs = "";  // The arrows open the submenu here, on the effort the model would run at.
+      pick.addEventListener("click", () => choose(id, model, level));
+      pick.addEventListener("pointermove", () => pick.focus({ preventScroll: true }));
+      const each = el("li");
+      each.setAttribute("role", "none");
+      each.append(pick);
+      return each;
+    }));
+    li.append(sub);
+    return li;
+  }
+
+  function drillRow(label, extra, go) {
+    // A row that replaces the list: on click, Enter, Right, or once the pointer moved onto it rests there, so passing over it,
+    // or a list swapped in under a resting pointer, does nothing.
+    const parts = [el("span", "pick-name", label)];
+    if (extra?.logo) parts.unshift(extra.logo);
+    if (extra?.note) parts.push(el("span", "pick-effort", extra.note));
+    const item = menuItem("pick-item", false, ...parts, icon("chevron"));
+    item.setAttribute("role", "menuitem");
+    item.removeAttribute("aria-checked");
+    item.lastElementChild.classList.add("pick-end", "more");
+    item.dataset.drill = "";
+    let rest = 0;
+    item.addEventListener("click", () => { clearTimeout(rest); go(); });
+    item.addEventListener("pointermove", () => {
+      item.closest(".pick-menu").querySelectorAll(".pick-row.open").forEach((open) => open.classList.remove("open"));
+      item.focus({ preventScroll: true });
+      clearTimeout(rest);
+      rest = setTimeout(() => item.isConnected && go(), 300);  // Nothing once its list was replaced, by a click or the keyboard.
+    });
+    item.addEventListener("pointerleave", () => clearTimeout(rest));
+    return option(item);
+  }
+
+  function backRow(label, go) {
+    const item = menuItem("pick-item pick-back", false, icon("chevron"), el("span", "pick-name", label));
+    item.setAttribute("role", "menuitem");
+    item.removeAttribute("aria-checked");
+    item.dataset.back = "";
+    item.addEventListener("click", go);
+    item.addEventListener("pointermove", () => {
+      item.closest(".pick-menu").querySelectorAll(".pick-row.open").forEach((open) => open.classList.remove("open"));
+      item.focus({ preventScroll: true });
+    });
+    return option(item);
+  }
+
+  function showPanel(keyboard) {
+    const menu = $("convo-pick-menu");
+    const ids = offered();
+    let parts;
+    if (!panel.id) {
+      parts = ids.map((id) => drillRow(PANEL_NAMES[id] || agent(id),
+        { logo: logo(id), note: id === provider() ? modelName(id, state.choice.model) : "" }, () => { panel = { id, more: false }; showPanel(true); }));
+    } else {
+      const id = panel.id;
+      const models = catalog(id);
+      // Older models, pinned versions, the project's default, and any other name go under More models, with a field to type one.
+      const base = state.detail ? state.detail.model : state.options.projects[state.fresh.project].models[id];
+      const older = models.filter((row) => row.current === false).map((row) => row.id);
+      for (const extra of [base, id === provider() ? state.choice.model : null]) {
+        if (extra && !models.some((row) => row.id === extra) && !older.includes(extra)) older.push(extra);
+      }
+      if (!base) older.push("");
+      parts = [];
+      if (panel.more) parts.push(backRow("More models", () => { panel.more = false; showPanel(true); }));
+      else if (ids.length > 1) parts.push(backRow(PANEL_NAMES[id] || agent(id), () => { panel = { id: null, more: false }; showPanel(true); }));
+      if (panel.more) {
+        parts.push(...older.map((model) => modelRow(id, model)), otherRow(id));
+      } else {
+        parts.push(...models.filter((row) => row.current !== false).map((row) => modelRow(id, row.id)));
+        // What is chosen may be one of the older models: named beside More models, so the list still shows it.
+        const chosen = id === provider() && older.includes(state.choice.model) ? modelName(id, state.choice.model) : "";
+        parts.push(drillRow("More models", { note: chosen }, () => { panel.more = true; showPanel(true); }));
+      }
+    }
+    menu.replaceChildren(...parts);
+    // By keyboard the list opens on its first choice; otherwise on what is chosen, so a glance shows it.
+    const first = menu.querySelector(".pick-item:not([data-back])");
+    (keyboard ? first : menu.querySelector('.pick-item[aria-checked="true"]') || first)?.focus();
+  }
+
+  function otherRow(id) {
     // Any name the CLI takes can still be typed: Hearth checks it when the message is sent.
     const other = el("li", "pick-other");
     other.setAttribute("role", "none");
@@ -291,10 +357,18 @@
       const model = input.value.trim();
       if (event.key !== "Enter" || !model) return;
       event.preventDefault();
-      choose(provider(), model, effortFor(provider(), model));
+      choose(id, model, effortFor(id, model));
     });
     other.append(input);
-    $("convo-pick-menu").replaceChildren(...parts, other);
+    return other;
+  }
+
+  function buildModels() {
+    if (!offered().length) return false;
+    // A conversation opens on its own agent's models; a new one on the agents, unless the project allows only one.
+    const ids = offered();
+    panel = { id: ids.length === 1 ? ids[0] : null, more: false };
+    showPanel(false);
   }
 
   function choices(menu, rows) {
@@ -305,6 +379,7 @@
       if (note) words.append(el("small", "pick-note", note));
       const item = menuItem("pick-item", checked, words, icon("check"));
       item.lastElementChild.classList.add("pick-end", "check");
+      item.addEventListener("pointermove", () => item.focus({ preventScroll: true }));
       item.addEventListener("click", () => {
         $(menu).hidePopover();
         changeFresh(pick);
@@ -333,7 +408,12 @@
     const items = inSub ? [...inSub.querySelectorAll(".pick-level")] : [...menu.querySelectorAll(".pick-item, .pick-other input")];
     const at = items.indexOf(event.target);
     const move = { ArrowDown: 1, ArrowUp: -1 }[event.key];
-    if (move && at >= 0) items[(at + move + items.length) % items.length].focus();
+    if (move && at >= 0) {
+      if (!inSub) menu.querySelectorAll(".pick-row.open").forEach((open) => open.classList.remove("open"));
+      items[(at + move + items.length) % items.length].focus();
+    }
+    else if (event.key === "ArrowRight" && event.target.dataset.drill !== undefined) event.target.click();
+    else if (event.key === "ArrowLeft" && !inSub && menu.querySelector("[data-back]")) menu.querySelector("[data-back]").click();
     else if (event.key === "ArrowRight" && row && !inSub && row.querySelector(".pick-sub")) {
       row.classList.add("open");
       (row.querySelector(".pick-level[data-runs]") || row.querySelector(".pick-level")).focus();

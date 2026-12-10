@@ -100,7 +100,8 @@ def options() -> dict:
         allowed = [provider for provider in project.get("providers", []) if provider in PROVIDERS]
         found[name] = {"providers": allowed, "models": {provider: _default_model(name, provider) for provider in allowed}}
     return {"projects": found, "modes": list(MODES),
-            "agents": {"claude": {"models": [{"id": name} for name in CLAUDE_MODELS], "efforts": list(EFFORTS["claude"])},
+            "agents": {"claude": {"models": [{"id": name, "name": name.capitalize(), "efforts": list(EFFORTS["claude"]), "default_effort": None,
+                                              "current": True} for name in CLAUDE_MODELS], "efforts": list(EFFORTS["claude"])},
                        "codex": {"models": _codex_models(), "efforts": list(EFFORTS["codex"])}}}
 
 
@@ -122,16 +123,23 @@ def _codex_models() -> list[dict]:
 
 
 def _parse_catalog(text: str) -> list[dict]:
+    """Each listed Codex model as {id, name, efforts, default_effort, current}, ordered by Codex's own priority."""
     rows = json.loads(text)
     rows = rows.get("models") if isinstance(rows, dict) else None
-    models = []
+    ranked = []
     for row in rows if isinstance(rows, list) else []:  # CODE-3: this debug command's shape may change.
         if not isinstance(row, dict) or row.get("visibility") != "list" or not MODEL_NAME.fullmatch(str(row.get("slug"))):
             continue
         levels = row.get("supported_reasoning_levels")
         efforts = [level.get("effort") for level in levels if isinstance(level, dict)] if isinstance(levels, list) else []
-        models.append({"id": row["slug"], "efforts": [effort for effort in efforts if isinstance(effort, str) and re.fullmatch("[a-z]+", effort)]})
-    return models
+        efforts = [effort for effort in efforts if isinstance(effort, str) and re.fullmatch("[a-z]+", effort)]
+        name, about, default, priority = (row.get(key) for key in ("display_name", "description", "default_reasoning_level", "priority"))
+        # shortcut: Codex has no legacy flag, so its description's wording decides, switch when `codex debug models` adds one.
+        legacy = isinstance(about, str) and about.lower().startswith(("legacy", "previous generation"))
+        ranked.append(((0, priority) if isinstance(priority, (int, float)) and not isinstance(priority, bool) and priority == priority else (1, 0),
+                       {"id": row["slug"], "name": name.strip() if isinstance(name, str) and name.strip() else row["slug"], "efforts": efforts,
+                        "default_effort": default if default in efforts else None, "current": not legacy}))
+    return [model for _, model in sorted(ranked, key=lambda pair: pair[0])]  # Stable, so unranked rows keep their order.
 
 
 def _efforts(provider: str, model: str | None) -> list[str]:
