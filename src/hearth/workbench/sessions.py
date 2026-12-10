@@ -603,6 +603,8 @@ def summary(task: dict, turns: bool = False) -> dict:
              "effort": task["session"]["effort"], "resumable": bool(task["session"]["cli_session"]), "turn_count": len(replies),
              "updated": (last or {}).get("finished") or (last or {}).get("started") or task["created"], "worktree": task["worktree"],
              "pr": (task.get("pr") or {}).get("url"), "queued": task.get("queued")}
+    # ADR-0045: the turn waits on the keeper's answer to a command; the Inbox lists it. Not while interrupted: none can be answered.
+    found["asking"] = found["status"] == "running" and any(not entry.get("decision") for entry in last.get("approvals") or [])
     if turns:
         if found["mode"] == "full":
             check = None

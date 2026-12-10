@@ -2035,10 +2035,15 @@ class ApprovalTests(SessionTestCase):
         entry = self.approvals(session_id, pending=1)[0]
         self.assertEqual((entry["tool"], entry["command"], entry["description"], entry["tool_use_id"]), ("Bash", "echo  1", "Say a number", "toolu-1"))
         self.assertEqual(sessions.detail(session_id)["turns"][0]["approvals"][0]["decision"], None)
+        asking = lambda: [item["asking"] for item in sessions.listing()["sessions"] if item["id"] == session_id]  # noqa: E731
+        self.assertEqual(asking(), [True])  # The list the Inbox reads.
 
-        sessions.answer(session_id, "req-1", True)
+        answered = sessions.answer(session_id, "req-1", True)
         again = sessions.answer(session_id, "req-1", False)  # A repeat, even a different one, returns what was recorded.
         detail = self.settled(session_id)
+
+        self.assertFalse(answered["asking"])
+        self.assertEqual(asking(), [False])
 
         self.assertEqual((again["turns"][0]["approvals"][0]["decision"], detail["turns"][0]["outcome"]), ("allowed", "done"))
         entry = self.approvals(session_id)[0]
