@@ -459,6 +459,8 @@ exec sleep 60
     const { app } = await openApp(t, home, realBackend(home.dir), { env: { PATH: "/usr/bin:/bin" } });
     const page = await windowShowing(app, "Live ·");
     await page.evaluate((session) => void (window.location.hash = `#/sessions/${session}`), id);
+    // The app may have opened the Claude conversation first: text typed before the switch stays with that one's draft.
+    await page.getByRole("button", { name: "Send to Codex" }).waitFor();
     await page.locator("#convo-message").fill("Look");
     await page.locator("#convo-message").blur();
     await page.getByRole("button", { name: "Send to Codex" }).click();
@@ -575,6 +577,7 @@ echo '{"type": "turn.completed", "usage": {}}'
   const { app } = await openApp(t, home, realBackend(home.dir), { env: { PATH: "/usr/bin:/bin" } });
   const page = await windowShowing(app, "Live ·");
   await page.evaluate((session) => void (window.location.hash = `#/sessions/${session}`), id);
+  await page.getByRole("button", { name: "Send to Codex" }).waitFor();  // Typed before the switch, it would stay with the Claude one.
   await page.locator("#convo-message").fill("Change it");
   await page.locator("#convo-message").blur();
   await page.getByRole("button", { name: "Send to Codex" }).click();
