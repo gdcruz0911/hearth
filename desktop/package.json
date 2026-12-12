@@ -6,6 +6,7 @@
   "main": "out/main.js",
   "scripts": {
     "build": "tsc",
+    "dev": "tsc && PYTHONPATH=\"$PWD/../src\" HEARTH_BACKEND=\"[\\\"$PWD/../.venv/bin/python\\\",\\\"-m\\\",\\\"hearth.cli\\\"]\" electron .",
     "start": "tsc && electron .",
     "test": "tsc && node --test --test-concurrency=1 \"test/*.test.ts\""
   },

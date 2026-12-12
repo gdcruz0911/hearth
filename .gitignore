@@ -55,13 +55,24 @@ logs/
 !tests/fixtures/public/
 !tests/fixtures/public/**/*.pdf
 
-# Markdown stays on this Mac for now, except the README, the command list, the release checklist, the reviewer guide Hearth reads
-# from a task's base commit, and the public test fixtures the tests read.
+# Local scratch prototypes stay on this Mac.
+prototypes/
+
+# Local scratch and machine-specific Markdown stays on this Mac by default.
+# Version-controlled project docs are explicitly allowed below.
 *.md
 !/README.md
+!/AGENTS.md
+!/CLAUDE.md
+!/ARCHITECTURE.md
+!/CODING_REQUIREMENTS.md
+!/CONTEXT.md
 !/docs/commands.md
+!/docs/providers.md
 !/docs/release.md
 !/docs/agents/review.md
+!/docs/standards/*.md
+!/docs/archive/decisions/*.md
 !tests/fixtures/public/*.md
 
 # Private question sets and relationship labels (knowledge track) stay on this Mac.
