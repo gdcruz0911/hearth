@@ -27,7 +27,8 @@ PROVIDERS = ("claude", "codex")  # Resume, stop, and restrictions checked in rea
 # Hearth checks effort itself: on 2026-11-06 Claude Code 2.1.283 dropped an unknown --effort with only a warning, and Codex 0.163.0
 # ran a level its catalog does not list for that model. Codex's list for a model it names comes from that catalog; this is its fallback.
 EFFORTS = {"claude": ("low", "medium", "high", "xhigh", "max"), "codex": ("low", "medium", "high", "xhigh", "max", "ultra")}
-CLAUDE_MODELS = ("fable", "opus", "sonnet", "haiku")  # The documented aliases: Claude Code has no command that lists models.
+# shortcut: Claude Code has no command that lists models, so its current versions are written here; update on a Claude release.
+CLAUDE_MODELS = {"claude-fable-5-2": "Fable 5.2", "claude-opus-5-5": "Opus 5.5", "claude-sonnet-5-5": "Sonnet 5.5", "claude-haiku-5-5": "Haiku 5.5"}
 MODEL_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/\[\]-]{0,79}")  # It follows a flag in the argv, so it never starts with a dash.
 CATALOG_SECONDS = 600  # The page polls the listing every few seconds; `codex debug models` takes about half a second.
 CATALOG_TIMEOUT = 5
@@ -100,7 +101,8 @@ def options() -> dict:
         allowed = [provider for provider in project.get("providers", []) if provider in PROVIDERS]
         found[name] = {"providers": allowed, "models": {provider: _default_model(name, provider) for provider in allowed}}
     return {"projects": found, "modes": list(MODES),
-            "agents": {"claude": {"models": [{"id": name} for name in CLAUDE_MODELS], "efforts": list(EFFORTS["claude"])},
+            "agents": {"claude": {"models": [{"id": model, "name": name, "efforts": list(EFFORTS["claude"]), "default_effort": None,
+                                              "current": True} for model, name in CLAUDE_MODELS.items()], "efforts": list(EFFORTS["claude"])},
                        "codex": {"models": _codex_models(), "efforts": list(EFFORTS["codex"])}}}
 
 
@@ -122,16 +124,23 @@ def _codex_models() -> list[dict]:
 
 
 def _parse_catalog(text: str) -> list[dict]:
+    """Each listed Codex model as {id, name, efforts, default_effort, current}, ordered by Codex's own priority."""
     rows = json.loads(text)
     rows = rows.get("models") if isinstance(rows, dict) else None
-    models = []
+    ranked = []
     for row in rows if isinstance(rows, list) else []:  # CODE-3: this debug command's shape may change.
         if not isinstance(row, dict) or row.get("visibility") != "list" or not MODEL_NAME.fullmatch(str(row.get("slug"))):
             continue
         levels = row.get("supported_reasoning_levels")
         efforts = [level.get("effort") for level in levels if isinstance(level, dict)] if isinstance(levels, list) else []
-        models.append({"id": row["slug"], "efforts": [effort for effort in efforts if isinstance(effort, str) and re.fullmatch("[a-z]+", effort)]})
-    return models
+        efforts = [effort for effort in efforts if isinstance(effort, str) and re.fullmatch("[a-z]+", effort)]
+        name, about, default, priority = (row.get(key) for key in ("display_name", "description", "default_reasoning_level", "priority"))
+        # shortcut: Codex has no legacy flag, so its description's wording decides, switch when `codex debug models` adds one.
+        legacy = isinstance(about, str) and about.lower().startswith(("legacy", "previous generation"))
+        ranked.append(((0, priority) if isinstance(priority, (int, float)) and not isinstance(priority, bool) and priority == priority else (1, 0),
+                       {"id": row["slug"], "name": name.strip() if isinstance(name, str) and name.strip() else row["slug"], "efforts": efforts,
+                        "default_effort": default if default in efforts else None, "current": not legacy}))
+    return [model for _, model in sorted(ranked, key=lambda pair: pair[0])]  # Stable, so unranked rows keep their order.
 
 
 def _efforts(provider: str, model: str | None) -> list[str]:

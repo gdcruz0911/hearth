@@ -108,7 +108,15 @@
         if (item.id === current) link.setAttribute("aria-current", "page");
         link.title = `${shown(item.title)} · ${agent(item.provider)}`;
         const words = el("span", "session-words");
-        words.append(el("span", "session-title", shown(item.title)), el("span", "session-sub", `${agent(item.provider)} · ${item.model || "CLI default"}`));
+        // The agent shows as its logo; its name stays for screen readers.
+        const sub = el("span", "session-sub");
+        if (AGENTS[item.provider]) {
+          const mark = icon(item.provider);
+          mark.classList.add("logo", `logo-${item.provider}`);
+          sub.append(mark, el("span", "visually-hidden", agent(item.provider)));
+        } else sub.append(el("span", "", `${agent(item.provider)} ·`));
+        sub.append(el("span", "session-model", item.model || "CLI default"));
+        words.append(el("span", "session-title", shown(item.title)), sub);
         link.append(dot(item.status), words, el("small", "", ago(item.updated)));
         const li = el("li");
         li.append(link);

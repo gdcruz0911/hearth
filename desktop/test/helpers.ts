@@ -84,8 +84,10 @@ export async function openApp(t: TestContext, home: Scratch, backend: string[] |
   // Quit as the person would, so the app stops its own backend; a hung quit is killed and fails the test instead.
   let state = "";
   t.after(async () => {
-    state = await app.evaluate(({ app, BrowserWindow }) => JSON.stringify({ ready: app.isReady(), lock: app.hasSingleInstanceLock(),
-      windows: BrowserWindow.getAllWindows().map((w) => w.webContents.getURL().slice(0, 60)), userData: app.getPath("userData") })).catch((error) => String(error));
+    // Capped: an app that never answers would otherwise hang here, before the quit below can time out and kill it.
+    state = await Promise.race([app.evaluate(({ app, BrowserWindow }) => JSON.stringify({ ready: app.isReady(), lock: app.hasSingleInstanceLock(),
+      windows: BrowserWindow.getAllWindows().map((w) => w.webContents.getURL().slice(0, 60)), userData: app.getPath("userData") })).catch((error) => String(error)),
+      pause(5_000).then(() => "the main process did not answer within 5 seconds")]);
     if (process.env.CI) state += "\n" + execFileSync("ps", ["-o", "pid,ppid,etime,command", "-ax"], { encoding: "utf8" }).split("\n").filter((line) => /python|hearth/i.test(line)).join("\n");
   });
   t.after(async () => {
