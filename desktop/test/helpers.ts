@@ -31,6 +31,9 @@ export function scratch(): Scratch {
   return { dir, log: join(dir, "backend.jsonl") };
 }
 
+// Keeps a launched app's windows hidden and out of the Dock (test/hidden.cjs).
+export const hidden = ["-r", join(desktop, "test/hidden.cjs")];
+
 export const fakeBackend = [python, join(desktop, "test/fake_backend.py")];
 // The real backend, reading its data from the scratch home's <HEARTH_HOME>/profile.json, which names a new, empty knowledge base.
 export function realBackend(dir: string): string[] {
@@ -64,8 +67,8 @@ export async function openApp(t: TestContext, home: Scratch, backend: string[] |
   const env = { ...options.env, ...(options.answers ? { FAKE_DIALOGS: JSON.stringify(options.answers) } : {}) };
   const app = await _electron.launch({
     executablePath: electronPath as unknown as string,
-    // Loaded before the app's own code, as Playwright loads its own, so even dialogs shown at startup are the stub's.
-    args: options.answers ? ["-r", join(desktop, "test/dialogs.cjs"), desktop] : [desktop],
+    // Loaded before the app's own code, as Playwright loads its own, so even windows and dialogs shown at startup are the stubs'.
+    args: [...hidden, ...(options.answers ? ["-r", join(desktop, "test/dialogs.cjs")] : []), desktop],
     cwd: options.cwd,
     env: {
       PATH: "/usr/bin:/bin", HOME: join(home.dir, "home"), HEARTH_HOME: join(home.dir, "hearth"), PYTHONPATH: join(repo, "src"),

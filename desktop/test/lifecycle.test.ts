@@ -6,7 +6,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import electronPath from "electron";
-import { backendLog, desktop, fakeBackend, openApp, pause, scratch, windowShowing } from "./helpers.ts";
+import { backendLog, desktop, fakeBackend, hidden, openApp, pause, scratch, windowShowing } from "./helpers.ts";
 
 const alive = (pid: number) => { try { return process.kill(pid, 0); } catch { return false; } };
 
@@ -43,14 +43,17 @@ test("a second launch focuses the running app instead of starting another backen
   await windowShowing(app, "fake dashboard");
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].close());
 
-  const second = spawn(electronPath as unknown as string, [desktop], { env: { PATH: "/usr/bin:/bin", HOME: join(home.dir, "home"),
+  const second = spawn(electronPath as unknown as string, [...hidden, desktop], { env: { PATH: "/usr/bin:/bin", HOME: join(home.dir, "home"),
     HEARTH_HOME: join(home.dir, "hearth"), HEARTH_BACKEND: JSON.stringify(fakeBackend), FAKE_BACKEND_LOG: home.log }, stdio: "ignore" });
   t.after(() => void second.kill("SIGKILL"));
   const code = await Promise.race([new Promise((done) => second.once("exit", done)), pause(15_000).then(() => "still running")]);
   await windowShowing(app, "fake dashboard");
+  // test/hidden.cjs keeps test windows off the screen, even when the app focuses one; an Electron upgrade could undo it.
+  const visible = await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().map((window) => window.isVisible()));
 
   assert.equal(code, 0);
   assert.equal(backendLog(home).secrets.length, 1);
+  assert.deepEqual(visible, [false]);
 });
 
 test("quitting during a rebuild asks first, and exits only after the backend has released it", async (t) => {

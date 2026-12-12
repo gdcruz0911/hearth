@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import http.client
 import hashlib
 import hmac
@@ -140,6 +141,8 @@ class HearthWebServerTests(unittest.TestCase):
     def test_serves_a_capability_scoped_loopback_interface_without_cors(self) -> None:
         root_response, root_body = self._request("GET", self._path())
         self._session = {}
+        relaunch_response, relaunch_body = self._request("GET", self._path())
+        stylesheet_response, _ = self._request("GET", "/assets/dashboard.css")
         missing_token_response, _ = self._request("GET", "/api/health")
         bad_host_response, _ = self._request("GET", self._path(), host="example.test")
 
@@ -152,6 +155,13 @@ class HearthWebServerTests(unittest.TestCase):
         self.assertNotRegex(root_response.getheader("Content-Security-Policy"), r"unsafe-inline|unsafe-eval")
         self.assertEqual(root_response.getheader("Referrer-Policy"), "no-referrer")
         self.assertIsNone(root_response.getheader("Access-Control-Allow-Origin"))
+
+        self.assertEqual((relaunch_response.status, stylesheet_response.status), (401, 401))
+        style = re.search(rb"<style>(.*?)</style>", relaunch_body, re.S)
+        self.assertIsNotNone(style, "the relaunch page includes its stylesheet")
+        digest = base64.b64encode(hashlib.sha256(style.group(1)).digest()).decode()
+        policy = relaunch_response.getheader("Content-Security-Policy", "")
+        self.assertIn(f"style-src 'self' 'sha256-{digest}'", [directive.strip() for directive in policy.split(";")])
 
     def test_import_inspection_and_search_keep_source_paths_out_of_normal_payloads(self) -> None:
         imported = self._json_request("POST", "api/import")

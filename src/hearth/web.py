@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import fcntl
 import hashlib
 import hmac
@@ -101,8 +102,19 @@ class _WebResponse:
     headers: tuple[tuple[str, str], ...] = ()
 
 
-_RELAUNCH_PAGE = (b"<!doctype html><meta charset=utf-8><title>Hearth</title>"
+# Its stylesheet is inline because ADR-0037 keeps every static file behind the cookie this page is shown without; the
+# policy allows exactly this style by its hash. Colors are the dashboard's tokens (docs/standards/design.md, UI-2).
+_RELAUNCH_STYLE = (b":root{--bg:#17191d;--text:#ebecef;--muted:#969da9;--ember:#f2a26e;color-scheme:dark}"
+                   b"@media (prefers-color-scheme:light){:root{--bg:#f7f8fa;--text:#222b3c;--muted:#677184;--ember:#a8481c;color-scheme:light}}"
+                   b"body{margin:0;padding:24px 32px;background:var(--bg);color:var(--muted);font:14px/1.5 system-ui,-apple-system,sans-serif}"
+                   b"h1{display:flex;align-items:center;gap:8px;margin:0 0 14px;color:var(--text);font-size:19px;font-weight:600}"
+                   b"h1::before{content:'';width:9px;height:9px;border-radius:50%;background:var(--ember)}")
+_RELAUNCH_PAGE = (b"<!doctype html><meta charset=utf-8><title>Hearth</title><style>" + _RELAUNCH_STYLE + b"</style><h1>Hearth</h1>"
                   b"<p>This dashboard needs a fresh launch. Quit and reopen the Hearth app, or run <code>hearth web</code> in your terminal.</p>")
+_CONTENT_SECURITY_POLICY = (
+    "default-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; object-src 'none'; "
+    f"style-src 'self' 'sha256-{base64.b64encode(hashlib.sha256(_RELAUNCH_STYLE).digest()).decode()}'"
+)
 
 
 class HearthWebApplication:
@@ -859,7 +871,7 @@ def _handler_type(application: HearthWebApplication) -> type[BaseHTTPRequestHand
                 self.send_header(name, value)
             self.send_header("Content-Length", str(len(response.body)))
             self.send_header("Cache-Control", "no-store")
-            self.send_header("Content-Security-Policy", "default-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; object-src 'none'")
+            self.send_header("Content-Security-Policy", _CONTENT_SECURITY_POLICY)
             self.send_header("Referrer-Policy", "no-referrer")
             self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("X-Frame-Options", "DENY")
