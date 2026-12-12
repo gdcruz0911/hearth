@@ -55,8 +55,10 @@ logs/
 !tests/fixtures/public/
 !tests/fixtures/public/**/*.pdf
 
-# Local scratch prototypes stay on this Mac.
+# Local scratch prototypes, tool logs, and agent worktrees stay on this Mac.
 prototypes/
+.playwright-mcp/
+.claude/worktrees/
 
 # Local scratch and machine-specific Markdown stays on this Mac by default.
 # Version-controlled project docs are explicitly allowed below.

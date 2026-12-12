@@ -46,6 +46,14 @@ Put short comments next to the code, record verified CLI behavior in [docs/provi
 - **North star:** Make the best decision that elevates user experience (UX), developer experience (DX), and agent experience (AX) together without breaking anything.
 - **Reporting:** End with what changed, which checks ran and their exact results, and any open questions. Never claim a check you did not run.
 
+## Layout and Naming
+
+- **`src/hearth/workbench/`:** `snake_case.py`, one focused module per capability (`sessions.py`, `projects.py`, `notes.py`, `skills.py`, `usage.py`, `transcript.py`).
+- **`src/hearth/web_assets/`:** lowercase single-word or `kebab-case` files, one JS file per primary surface (`sessions.js`, `notes.js`, `skills.js`, `shell.js`) plus shared `dashboard.html` and `dashboard.css`.
+- **`desktop/src/` and `desktop/test/`:** lowercase single-word or `kebab-case` TypeScript (`main.ts`, `backend.ts`, `guard.ts`, `runtime.ts`, `tray.ts`); tests named `<topic>.test.ts`.
+- **`docs/`:** lowercase `kebab-case.md` living references only (`design.md`, `providers.md`, `commands.md`, `release.md`). Keep scratch notes, plans, and archives in `~/Hearth/`, never inside the repo.
+- **Branches:** `<type>/<short-kebab-name>` (`feat/`, `fix/`, `chore/`, `docs/`), one active branch per agent, deleted after merge.
+
 ## Living References
 
 - [docs/design.md](docs/design.md) — Fire-theme color tokens, typography, ember motion, and layout rules (amendable).
