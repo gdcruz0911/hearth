@@ -2579,3 +2579,13 @@ class GeminiSessionTests(SessionTestCase):
         self.assertEqual((denied["outcome"], denied["denied"], denied["warnings"]), ("done", ["Bash"], ["jetski: no output produced"]))
         items = transcript.read(session_id, denied["dir"], 0)["items"]
         self.assertIn({"kind": "output", "text": 'permission check failed for "ls"', "error": True}, items)
+
+    def test_removed_project_refuses_send_cleanly_and_still_archives(self) -> None:
+        session_id = self.new("antigravity", "edit")
+        (self.home / ".hearth/projects.json").write_text("{}", encoding="utf-8")
+        with self.assertRaises(sessions.SessionError) as raised:
+            sessions.send(session_id, "Hi", "send-orphan-1")
+        self.assertEqual(raised.exception.status, 409)
+        self.assertIn("Project settings", str(raised.exception))
+        archived = sessions.archive(session_id)
+        self.assertTrue(archived["archived"])

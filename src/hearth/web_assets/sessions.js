@@ -5,9 +5,11 @@
   const $ = (id) => document.getElementById(id);
   const AGENTS = { claude: "Claude Code", codex: "Codex", antigravity: "Gemini" };
   const METERED = ["claude", "codex"];  // The agents whose usage limits Hearth can read; agy reports none.
+  const ATTACHMENT_COUNT = 10;
+  const ATTACHMENT_BYTES = 25 * 1024 * 1024;
   const state = { visible: false, selected: null, options: null, sessions: [], detail: null, turns: new Map(), sending: null, timer: 0, said: "",
                   drafts: new Map(), saving: new Set(), seq: 0, places: new Map(), place: null, changesKey: "", fresh: null, askKey: "",
-                  choice: { model: "", effort: "medium" } };
+                  choice: { model: "", effort: "medium" }, attachments: [], archiving: null, archiveConfirm: null };
 
   function say(text) {
     // One polite live region for the conversation's state, announced only when it changes.
@@ -111,7 +113,8 @@
     const allowed = fresh.project ? projects[fresh.project].providers : [];
     if (!allowed.includes(fresh.provider)) {
       fresh.provider = allowed[0] || null;
-      state.choice = { model: (fresh.provider && projects[fresh.project].models[fresh.provider]) || "", effort: "medium" };
+      const model = (fresh.provider && projects[fresh.project].models[fresh.provider]) || "";
+      state.choice = { model, effort: fresh.provider ? effortFor(fresh.provider, model) : "" };
     }
     $("convo-project-name").textContent = fresh.project || "";
     $("convo-title").textContent = "New conversation";
@@ -149,15 +152,16 @@
     say(`Starting a conversation with ${agent(fresh.provider)}.`);
     const error = $("convo-send-error");
     try {
+      const effort = levelsFor(fresh.provider, state.choice.model).length ? state.choice.effort : "";
       const { session } = await api("sessions", { project: fresh.project, provider: fresh.provider, mode: fresh.mode,
-                                                  model: state.choice.model, effort: state.choice.effort, request: fresh.request });
+                                                  model: state.choice.model, effort, request: fresh.request });
       state.sending = null;
       // The message waits in the new conversation's draft, so it is never lost if the keeper left while it was created.
       state.drafts.set(session.id, { text: message, at: version(), saved: 0, timer: 0 });
       const here = state.fresh === fresh && freshShown();
       state.fresh = null;
       if (!here) return void saveDraft(session.id);
-      select(session.id);
+      select(session.id, true);
       window.location.hash = `#/sessions/${encodeURIComponent(session.id)}`;
       await tick();
       if (state.selected === session.id && state.detail) await send();
@@ -190,10 +194,10 @@
   }
 
   function effortFor(id, model) {
-    // The effort a model would run at: the one chosen now when it takes it, else medium, else its first. A model with none keeps
-    // what is chosen, so the backend's own default applies.
+    // The effort a model would run at: empty when the model takes no effort (e.g. agy Orchestrators), else current/medium/first.
     const levels = levelsFor(id, model);
-    return !levels.length || levels.includes(state.choice.effort) ? state.choice.effort : levels.includes("medium") ? "medium" : levels[0];
+    if (!levels.length) return "";
+    return levels.includes(state.choice.effort) ? state.choice.effort : levels.includes("medium") ? "medium" : levels[0];
   }
 
   function modelName(id, model) {
@@ -204,7 +208,7 @@
     const claude = id === "claude" && /^(?:claude-)?([a-z]+)(?:-(\d+)-(\d+))?$/.exec(model);
     return claude ? `${claude[1][0].toUpperCase()}${claude[1].slice(1)}${claude[2] ? ` ${claude[2]}.${claude[3]}` : ""}` : model;
   }
-  const effortName = (effort) => ({ xhigh: "Extra high" })[effort] || effort[0].toUpperCase() + effort.slice(1);
+  const effortName = (effort) => !effort ? "" : ({ xhigh: "Extra high" })[effort] || effort[0].toUpperCase() + effort.slice(1);
 
   function choose(id, model, effort) {
     $("convo-pick-menu").hidePopover();
@@ -454,7 +458,7 @@
 
   // ---------- the conversation ----------
 
-  function select(id) {
+  function select(id, keepAttachments = false) {
     if (id === state.selected) return;
     if (state.selected) {
       saveDraft(state.selected); // Saved on every switch, not only after the pause.
@@ -462,6 +466,13 @@
     state.selected = id;
     state.place = id ? state.places.get(id) || { bottom: true } : null;
     state.changesKey = "";
+    state.archiveConfirm = null;
+    $("convo-archive-confirm").hidden = true;
+    $("convo-archive").hidden = !id;
+    if (!keepAttachments) {
+      state.attachments = [];
+      renderAttachments();
+    }
     $("convo-changes-count").textContent = "";
     $("convo-changes-card").hidden = true;
     $("convo-changes-body").replaceChildren(el("p", "empty", id ? "Reading this conversation's changes…" : "Open a conversation to see what it changed."));
@@ -589,7 +600,7 @@
     if (state.choiceFor !== session.id) {
       // Filled when a conversation opens and after a send, never on a poll: a choice being made is not overwritten.
       state.choiceFor = session.id;
-      state.choice = { model: session.model || "", effort: session.effort };
+      state.choice = { model: session.model || "", effort: session.effort || "" };
       renderPick();
     }
     renderList();
@@ -632,6 +643,15 @@
     const mine = el("div", "message mine");
     const myBody = el("div");
     myBody.append(el("div", "message-head", "You"), el("p", "said-text", turn.message));
+    if ((turn.attachments || []).length) {
+      const strip = el("div", "turn-attachments");
+      for (const item of turn.attachments) {
+        const chip = el("span", "attachment-chip");
+        chip.append(el("span", "", item.name || "file"));
+        strip.append(chip);
+      }
+      myBody.append(strip);
+    }
     mine.append(myBody);
     const reply = el("div", "message reply");
     const head = el("div", "message-head", agent(state.detail.provider));
@@ -1038,6 +1058,9 @@
     $("convo-send").firstElementChild.firstElementChild.setAttribute("href", turn ? "#i-plus" : "#i-arrow");
     renderQueued();
     $("convo-stop").hidden = !turn;
+    $("convo-archive").hidden = !state.detail || freshShown();
+    $("convo-archive").disabled = Boolean(turn) || Boolean(state.archiving);
+    $("convo-archive-confirm").hidden = state.archiveConfirm !== state.selected;
     $("convo-publish").disabled = Boolean(turn) || Boolean(state.publishing);
     $("convo-publish").textContent = state.publishing ? "Pushing…" : state.detail?.pr ? "Commit and push" : "Commit and open PR";
     $("convo-message").placeholder = provider() ? `Message ${agent(provider())}` : "";
@@ -1111,8 +1134,10 @@
     const message = $("convo-message").value.trim();
     if (!state.sending && !message) return;
     // The same ID goes with every retry of this message, so Hearth starts it once however often it arrives.
+    const effort = levelsFor(state.detail.provider, state.choice.model).length ? state.choice.effort : "";
+    const attachments = state.attachments.map(({ name, data_base64 }) => ({ name, data_base64 }));
     state.sending = state.sending || { id: requestId(), message, at: (state.drafts.get(state.selected) || {}).at || 0,
-                                       model: state.choice.model, effort: state.choice.effort, queue: Boolean(running()) };
+                                       model: state.choice.model, effort, queue: Boolean(running()), attachments };
     composer();
     say(`${state.sending.queue ? "Queueing for" : "Sending to"} ${agent(state.detail.provider)}.`);
     const error = $("convo-send-error");
@@ -1120,10 +1145,11 @@
     const sent = state.sending;
     try {
       let session;
+      const attachedPayload = sent.attachments?.length ? { attachments: sent.attachments } : {};
       if (sent.queue) {
         try {
           ({ session } = await api(`sessions/${encodeURIComponent(from)}/queue`,
-                                   { message: sent.message, send: sent.id, model: sent.model, effort: sent.effort }));
+                                   { message: sent.message, send: sent.id, model: sent.model, effort: sent.effort, ...attachedPayload }));
         } catch (failure) {
           if (failure.status !== 409) throw failure;
           sent.queue = false; // The turn ended meanwhile, so it is sent now, under the same ID.
@@ -1131,10 +1157,14 @@
       }
       if (!sent.queue) {
         ({ session } = await api(`sessions/${encodeURIComponent(from)}/send`, {
-          message: sent.message, send: sent.id, draft_at: sent.held ? undefined : sent.at, model: sent.model, effort: sent.effort }));
+          message: sent.message, send: sent.id, draft_at: sent.held ? undefined : sent.at, model: sent.model, effort: sent.effort, ...attachedPayload }));
       }
       if (state.sending === sent) state.sending = null;
       if (state.selected === from) state.choiceFor = null; // Shows what Hearth saved, such as the default for an emptied model.
+      if (!sent.held && (sent.queue || session.status !== "failed") && sent.attachments?.length && state.selected === from) {
+        state.attachments = [];
+        renderAttachments();
+      }
       // A turn that could not start keeps the text, and so does text typed after pressing Send, which is newer.
       // Only the sent conversation's own draft is cleared; the box on screen changes only if it still shows that draft.
       const draft = state.drafts.get(from);
@@ -1177,6 +1207,82 @@
     } finally {
       button.disabled = false;
       button.textContent = "Stop";
+    }
+  }
+
+  async function archive(force = false) {
+    const from = state.selected;
+    if (!from || state.archiving) return;
+    state.archiving = from;
+    composer();
+    try {
+      await api(`sessions/${encodeURIComponent(from)}/archive`, { force });
+      state.archiveConfirm = null;
+      state.drafts.delete(from);
+      if (state.selected === from) {
+        const next = state.sessions.find((item) => item.id !== from);
+        select(null);
+        window.location.hash = next ? `#/sessions/${encodeURIComponent(next.id)}` : "#/sessions/new";
+      }
+      await tick();
+    } catch (failure) {
+      if (state.selected !== from) return;
+      if (!force && failure.status === 409 && /uncommitted|untracked/i.test(failure.message)) {
+        state.archiveConfirm = from;
+        $("convo-archive-message").textContent = failure.message;
+        $("convo-archive-confirm").hidden = false;
+      } else {
+        $("convo-send-error").hidden = false;
+        $("convo-send-error").textContent = failure.message;
+      }
+    } finally {
+      state.archiving = null;
+      composer();
+    }
+  }
+
+  function renderAttachments() {
+    const list = $("convo-attachments");
+    list.hidden = !state.attachments.length;
+    list.replaceChildren(...state.attachments.map((item, index) => {
+      const li = el("li", "attachment-chip");
+      const remove = el("button", "", "×");
+      remove.type = "button";
+      remove.setAttribute("aria-label", `Remove ${item.name}`);
+      remove.addEventListener("click", () => { state.attachments.splice(index, 1); renderAttachments(); });
+      li.append(el("span", "", item.name), remove);
+      return li;
+    }));
+  }
+
+  async function addFiles(fileList) {
+    const files = [...(fileList || [])];
+    if (!files.length) return;
+    const error = $("convo-send-error");
+    if (state.attachments.length + files.length > ATTACHMENT_COUNT) {
+      Object.assign(error, { hidden: false, textContent: `Attach up to ${ATTACHMENT_COUNT} files per message.` });
+      return;
+    }
+    const existingBytes = state.attachments.reduce((sum, item) => sum + item.size, 0);
+    const addedBytes = files.reduce((sum, file) => sum + file.size, 0);
+    if (existingBytes + addedBytes > ATTACHMENT_BYTES) {
+      Object.assign(error, { hidden: false, textContent: `Attachments must total at most ${ATTACHMENT_BYTES / (1024 * 1024)} MiB per message.` });
+      return;
+    }
+    try {
+      for (const file of files) {
+        const data_base64 = await new Promise((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(String(reader.result || "").split(",", 2)[1] || "");
+          reader.onerror = () => reject(new Error(`Hearth could not read ${file.name}.`));
+          reader.readAsDataURL(file);
+        });
+        state.attachments.push({ name: file.name, data_base64, size: file.size });
+      }
+      error.hidden = true;
+      renderAttachments();
+    } catch (failure) {
+      Object.assign(error, { hidden: false, textContent: failure.message });
     }
   }
 
@@ -1319,6 +1425,18 @@
   }
   $("convo-composer").addEventListener("submit", send);
   $("convo-stop").addEventListener("click", stop);
+  $("convo-archive").addEventListener("click", () => archive(false));
+  $("convo-archive-force").addEventListener("click", () => archive(true));
+  $("convo-archive-cancel").addEventListener("click", () => { state.archiveConfirm = null; $("convo-archive-confirm").hidden = true; });
+  $("convo-attach").addEventListener("click", () => $("convo-file").click());
+  $("convo-file").addEventListener("change", (event) => { addFiles(event.target.files); event.target.value = ""; });
+  $("convo-composer").addEventListener("dragover", (event) => { event.preventDefault(); $("convo-composer").classList.add("dragover"); });
+  $("convo-composer").addEventListener("dragleave", () => $("convo-composer").classList.remove("dragover"));
+  $("convo-composer").addEventListener("drop", (event) => {
+    event.preventDefault();
+    $("convo-composer").classList.remove("dragover");
+    addFiles(event.dataTransfer?.files);
+  });
   $("convo-open").addEventListener("click", openFolder);
   $("convo-publish").addEventListener("click", publish);
   $("convo-changes-open").addEventListener("click", () => document.dispatchEvent(new CustomEvent("hearth:inspect", { detail: "changes" })));

@@ -526,8 +526,8 @@ class SessionEndpointTests(unittest.TestCase):
                 self.status = status
 
         calls = []
-        def send(*args):
-            calls.append(("send", *args))
+        def send(*args, attachments=None):
+            calls.append(("send", *args, attachments))
             raise Refused("A turn is still running.", 409)
         fake = types.SimpleNamespace(SessionError=Refused, listing=lambda: {"sessions": []}, detail=lambda id: {"id": id},
                                      create=lambda *args: calls.append(("create", *args)) or {"id": "s"}, send=send,
@@ -536,7 +536,8 @@ class SessionEndpointTests(unittest.TestCase):
                                      choose=lambda *args: calls.append(("choose", *args)) or {"id": "s"},
                                      changes=lambda *args: calls.append(("changes", *args)) or {"files": []},
                                      open_folder=lambda *args: calls.append(("open", *args)) or {"opened": "/w"},
-                                     queue=lambda *args: calls.append(("queue", *args)) or {"id": "s"},
+                                     archive=lambda id, force=False: calls.append(("archive", id, force)) or {"id": id, "archived": True},
+                                     queue=lambda *args, attachments=None: calls.append(("queue", *args, attachments)) or {"id": "s"},
                                      unqueue=lambda *args: calls.append(("unqueue", *args)) or {"id": "s"})
         app = HearthWebApplication(self.service, "token", workbench_sessions=fake)
         ask = signed_in(app)
@@ -550,21 +551,27 @@ class SessionEndpointTests(unittest.TestCase):
         changed = ask("GET", "/api/sessions/s/changes")
         opened = ask("POST", "/api/sessions/s/open", b"{}")
         open_elsewhere = app.respond("POST", "/api/sessions/s/open", b"{}", {**ask.headers, "Origin": "http://example.test"})
-        sent = ask("POST", "/api/sessions/s/send", b'{"message": "Hi", "send": "send-0002", "draft_at": 5, "model": "opus", "effort": "max"}')
+        sent = ask("POST", "/api/sessions/s/send",
+                   b'{"message": "Hi", "send": "send-0002", "draft_at": 5, "model": "opus", "effort": "max", "attachments": [{"name": "a.txt", "data_base64": "YQ=="}]}')
         chosen = ask("POST", "/api/sessions/s/settings", b'{"model": "opus", "effort": "high"}')
         choose_elsewhere = app.respond("POST", "/api/sessions/s/settings", b"{}", {**ask.headers, "Origin": "http://example.test"})
-        queued = ask("POST", "/api/sessions/s/queue", b'{"message": "Next", "send": "send-0003", "model": "opus", "effort": "low"}')
+        queued = ask("POST", "/api/sessions/s/queue",
+                     b'{"message": "Next", "send": "send-0003", "model": "opus", "effort": "low", "attachments": [{"name": "b.png", "data_base64": "Yg=="}]}')
         unqueued = ask("POST", "/api/sessions/s/unqueue", b"{}")
         queue_elsewhere = app.respond("POST", "/api/sessions/s/queue", b"{}", {**ask.headers, "Origin": "http://example.test"})
+        archived = ask("POST", "/api/sessions/s/archive", b'{"force": true}')
+        archive_elsewhere = app.respond("POST", "/api/sessions/s/archive", b"{}", {**ask.headers, "Origin": "http://example.test"})
 
         self.assertEqual([listed.status, created.status, busy.status, stopped.status, elsewhere.status], [200, 200, 409, 200, 403])
         self.assertEqual([drafted.status, changed.status, opened.status, open_elsewhere.status, sent.status], [200, 200, 200, 403, 409])
         self.assertEqual([chosen.status, choose_elsewhere.status, queued.status, unqueued.status, queue_elsewhere.status], [200, 403, 200, 200, 403])
+        self.assertEqual([archived.status, archive_elsewhere.status], [200, 403])
         self.assertEqual(json.loads(busy.body)["error"], "A turn is still running.")
-        self.assertEqual(calls, [("create", "demo", "claude", "edit", None, None, "r1234567"), ("send", "s", "Hi", "send-0001", None, None, None),
+        self.assertEqual(calls, [("create", "demo", "claude", "edit", None, None, "r1234567"), ("send", "s", "Hi", "send-0001", None, None, None, None),
                                  ("stop", "s", "01-session-claude"), ("draft", "s", "Hi", 5), ("changes", "s"), ("open", "s"),
-                                 ("send", "s", "Hi", "send-0002", 5, "opus", "max"), ("choose", "s", "opus", "high"),
-                                 ("queue", "s", "Next", "send-0003", "opus", "low"), ("unqueue", "s")])
+                                 ("send", "s", "Hi", "send-0002", 5, "opus", "max", [{"name": "a.txt", "data_base64": "YQ=="}]), ("choose", "s", "opus", "high"),
+                                 ("queue", "s", "Next", "send-0003", "opus", "low", [{"name": "b.png", "data_base64": "Yg=="}]), ("unqueue", "s"),
+                                 ("archive", "s", True)])
 
 
 class ProjectEndpointTests(unittest.TestCase):

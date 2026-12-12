@@ -88,14 +88,14 @@ export async function openApp(t: TestContext, home: Scratch, backend: string[] |
   let state = "";
   t.after(async () => {
     // Capped: an app that never answers would otherwise hang here, before the quit below can time out and kill it.
-    state = await Promise.race([app.evaluate(({ app, BrowserWindow }) => JSON.stringify({ ready: app.isReady(), lock: app.hasSingleInstanceLock(),
+    state = await within(app.evaluate(({ app, BrowserWindow }) => JSON.stringify({ ready: app.isReady(), lock: app.hasSingleInstanceLock(),
       windows: BrowserWindow.getAllWindows().map((w) => w.webContents.getURL().slice(0, 60)), userData: app.getPath("userData") })).catch((error) => String(error)),
-      pause(5_000).then(() => "the main process did not answer within 5 seconds")]);
+      5_000, "the main process did not answer within 5 seconds");
     if (process.env.CI) state += "\n" + execFileSync("ps", ["-o", "pid,ppid,etime,command", "-ax"], { encoding: "utf8" }).split("\n").filter((line) => /python|hearth/i.test(line)).join("\n");
   });
   t.after(async () => {
     if (child.exitCode !== null || child.signalCode !== null) return;  // The test quit it already.
-    const closed = await Promise.race([app.close().then(() => true), pause(15_000).then(() => false)]);
+    const closed = await within(app.close().then(() => true), 15_000, false);
     if (!closed) child.kill("SIGKILL");
     if (process.env.CI) {  // CI only shows what is printed.
       const log = existsSync(home.log) ? readFileSync(home.log, "utf8") : "(no backend log)";
@@ -152,3 +152,13 @@ export function seedTask(home: Scratch, task: Record<string, unknown>): void {
 }
 
 export const pause = (ms: number) => new Promise((done) => setTimeout(done, ms));
+
+// Races a promise against a cleared timer so fast exits never keep the Node test process alive for ms.
+export async function within<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([promise, new Promise<T>((done) => { timer = setTimeout(() => done(fallback), ms); })]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}

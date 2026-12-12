@@ -931,3 +931,34 @@ test("a model that takes no effort shows no effort, in the message box or its me
   assert.equal(await page.locator("#convo-pick").getAttribute("aria-label"), "Codex GPT Plain");
   assert.equal(await page.locator("#convo-pick .pick-effort").count(), 0);
 });
+
+test("attaching a file sends it with the message, and archiving removes the worktree after confirming uncommitted changes", async (t) => {
+  const home = scratch();
+  const id = conversation(home);
+  fakeClaude(home);
+  const note = join(home.dir, "slide.txt");
+  writeFileSync(note, "lecture notes\n");
+  const { app } = await openApp(t, home, realBackend(home.dir), { env: { PATH: "/usr/bin:/bin" } });
+  const page = await windowShowing(app, "Live ·");
+  await page.evaluate((session) => void (window.location.hash = `#/sessions/${session}`), id);
+  await page.locator("#convo-mode").filter({ hasText: "Full access" }).waitFor();
+
+  // Attach a file via the hidden file input, see its chip, and send it with a message.
+  await page.locator("#convo-file").setInputFiles(note);
+  await page.locator("#convo-attachments .attachment-chip", { hasText: "slide.txt" }).waitFor();
+  await page.locator("#convo-message").fill("Read the attachment");
+  await page.getByRole("button", { name: "Send to Claude Code" }).click();
+  await page.locator(".convo-turn .turn-attachments .attachment-chip", { hasText: "slide.txt" }).waitFor({ timeout: 20_000 });
+  await page.locator("#convo-attachments").waitFor({ state: "hidden", timeout: 20_000 });
+  await page.locator("#convo-stop").waitFor({ state: "hidden", timeout: 20_000 });
+  assert.equal(readFileSync(join(home.dir, "hearth/tasks", id, "attachments/slide.txt"), "utf8"), "lecture notes\n");
+
+  // Dirty the worktree, click Archive, confirm discard, and verify the conversation is removed from the sidebar and worktree is gone.
+  const worktree = join(home.dir, "hearth/worktrees/demo", id);
+  writeFileSync(join(worktree, "scratch.txt"), "unsaved\n");
+  await page.locator("#convo-archive").click();
+  await page.locator("#convo-archive-confirm").waitFor({ state: "visible" });
+  await page.locator("#convo-archive-force").click();
+  await page.waitForFunction((archived) => !window.location.hash.includes(archived), id);
+  assert.equal(existsSync(worktree), false);
+});

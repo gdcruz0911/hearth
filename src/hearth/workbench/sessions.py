@@ -123,15 +123,9 @@ def options() -> dict:
         found[name] = {"providers": allowed, "models": {provider: _default_model(name, provider) for provider in allowed}}
     return {"projects": found, "modes": list(MODES),
             "capabilities": {
-                "claude": {"read": "Read and search files. Shell commands are unavailable.",
-                           "edit": "Edit in a worktree. Most shell commands ask for approval.",
-                           "full": "Run commands and edit files without approval or a sandbox."},
-                "codex": {"read": "Read files and run commands in a read-only sandbox.",
-                          "edit": "Edit in a worktree and run commands in a sandbox.",
-                          "full": "Run commands and edit files without approval or a sandbox."},
-                "antigravity": {"read": "Read files in plan mode. File edits and shell commands are denied.",
-                                "edit": "Edit files in a worktree. Shell commands are denied.",
-                                "full": "Run commands and edit files without approval prompts."}},
+                "claude": {"read": "Reads only", "edit": "Asks before commands", "full": "Full access"},
+                "codex": {"read": "Reads only", "edit": "Sandbox; Hearth checks", "full": "Full access"},
+                "antigravity": {"read": "Reads only", "edit": "Edits files; Hearth checks", "full": "Full access"}},
             "agents": {"claude": {"models": [{"id": model, "name": name, "efforts": list(EFFORTS["claude"]), "default_effort": None,
                                               "current": True} for model, name in CLAUDE_MODELS.items()], "efforts": list(EFFORTS["claude"])},
                        "codex": {"models": codex, "efforts": list(EFFORTS["codex"])},
@@ -370,6 +364,8 @@ def send(session_id: str, message: str, send_id: str, draft_at: int | None = Non
             return summary(task)  # Recorded already, in whatever state it is in, including interrupted: never relaunched.
         if task.get("archived"):
             raise SessionError("This conversation is archived. Start a new conversation to send a message.", 409)
+        if task["project"] not in (tasks._projects() if (tasks._home() / "projects.json").exists() else {}):
+            raise SessionError(f"Project {task['project']} was removed from settings. Next: add it back in Project settings, or archive this conversation.", 409)
         waiting = task.get("queued") or {}
         if queued and waiting.get("send_id") != send_id:
             return summary(task)
@@ -382,7 +378,7 @@ def send(session_id: str, message: str, send_id: str, draft_at: int | None = Non
         _apply_choice(task, model, effort)  # In this lock, after the repeat check: a refusal or a retry changes nothing.
         settings = task["session"]
         # A direct read is like a retro in the project folder: there is no worktree configuration to compare with a base.
-        tampered = tasks._tampered(task if task["worktree"] else {**task, "worktree": str(tasks._repo(task))}, task_dir)
+        tampered = tasks._tampered(task if task["worktree"] else {**task, "worktree": task.get("folder") or str(tasks._repo(task))}, task_dir)
         if tampered:
             raise SessionError(f"Hearth will not continue this conversation: {tampered[1]} Next: start a new conversation.", 409)
         if _full_setup(settings) and (changed := _config_changed(task)):
@@ -469,6 +465,8 @@ def queue(session_id: str, message: str, send_id: str, model: str | None = None,
             return summary(task)  # A retry: queued already, or started.
         if task.get("archived"):
             raise SessionError("This conversation is archived. Start a new conversation to queue a message.", 409)
+        if task["project"] not in (tasks._projects() if (tasks._home() / "projects.json").exists() else {}):
+            raise SessionError(f"Project {task['project']} was removed from settings. Next: add it back in Project settings, or archive this conversation.", 409)
         if not task["runs"] or task["runs"][-1].get("finished"):
             raise SessionError("No turn is running. Next: send it.", 409)
         settings = task["session"]

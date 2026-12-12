@@ -41,6 +41,7 @@ from .service import HearthService
 
 _ASSET_DIRECTORY = Path(__file__).with_name("web_assets")
 _MAX_REQUEST_BODY_BYTES = 64 * 1024
+_MAX_ATTACHMENT_BODY_BYTES = 36 * 1024 * 1024  # Covers 25 MiB base64 attachments + JSON envelope on send/queue only.
 _PREVIEW_LIFETIME_SECONDS = 5 * 60
 _TASK_PREVIEW_LIFETIME_SECONDS = 2 * 60  # ADR-0037; the knowledge previews above keep their own.
 _TASK_ACTIONS = frozenset({"cancel", "answer", "approve-tests"})  # ADR-0037's first actions; publishing stays terminal-only.
@@ -376,9 +377,12 @@ class HearthWebApplication:
             if method == "POST" and len(parts) == 2 and parts[1] == "send":
                 at = payload.get("draft_at")
                 return self._json_response({"session": sessions.send(parts[0], text("message"), text("send"), at if isinstance(at, int) else None,
-                                                                     text("model"), text("effort"))})
+                                                                     text("model"), text("effort"), attachments=payload.get("attachments"))})
             if method == "POST" and len(parts) == 2 and parts[1] == "queue":
-                return self._json_response({"session": sessions.queue(parts[0], text("message"), text("send"), text("model"), text("effort"))})
+                return self._json_response({"session": sessions.queue(parts[0], text("message"), text("send"), text("model"), text("effort"),
+                                                                      attachments=payload.get("attachments"))})
+            if method == "POST" and len(parts) == 2 and parts[1] == "archive":
+                return self._json_response({"session": sessions.archive(parts[0], force=payload.get("force") is True)})
             if method == "POST" and len(parts) == 2 and parts[1] == "unqueue":
                 return self._json_response({"session": sessions.unqueue(parts[0])})
             if method == "POST" and len(parts) == 2 and parts[1] == "settings":
@@ -920,7 +924,9 @@ def _handler_type(application: HearthWebApplication) -> type[BaseHTTPRequestHand
                 length = int(raw_length)
             except ValueError:
                 raise WebRequestError("The local request length is invalid.") from None
-            if length < 0 or length > _MAX_REQUEST_BODY_BYTES:
+            route = urlsplit(self.path).path.rstrip("/")
+            limit = _MAX_ATTACHMENT_BODY_BYTES if re.fullmatch(r"/api/sessions/[^/]+/(?:send|queue)", route) else _MAX_REQUEST_BODY_BYTES
+            if length < 0 or length > limit:
                 raise WebRequestError("The local request is too large.")
             return self.rfile.read(length)
 
