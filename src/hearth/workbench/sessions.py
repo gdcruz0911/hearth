@@ -1,6 +1,6 @@
 """Direct agent sessions (ADR-0041, slice 1): one conversation with one official CLI, turn by turn, from the app.
 
-A session is a task record with `kind: "session"` and its own worktree; each turn is a run in its `runs` list, launched
+A session is a task record with `kind: "session"`; editing sessions have their own worktree. Each turn is a run in its `runs` list, launched
 by the backend from the same tables as tasks (`PROVIDERS` to edit, `REVIEWERS` to read only), except that Claude edits with
 the keeper's own setup (`CONVERSATION`, ADR-0049) and full access runs any command unasked and unsandboxed (`FULL_ACCESS`),
 resumed with the CLI's own session, and stopped with the task's process group. Turns belong to the backend that started them: quitting Hearth stops them, and a turn found without its backend is
@@ -9,6 +9,8 @@ stopped and marked interrupted, never resent.
 
 from __future__ import annotations
 
+import base64
+import binascii
 import hashlib
 import json
 import os
@@ -17,9 +19,10 @@ import subprocess
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
 from pathlib import Path
 
-from . import roles, tasks, usage
+from . import roles, tasks, transcript, usage
 
 KIND = "session"
 # Any command without asking, edit in the session's own worktree, or read it only; each names its table, in tasks except FULL_ACCESS.
@@ -37,6 +40,8 @@ MODEL_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/\[\]-]{0,79}")  # It follows 
 CATALOG_SECONDS = 600  # The page polls the listing every few seconds; `codex debug models` takes about half a second.
 CATALOG_TIMEOUT = 5
 MESSAGE_LIMIT = 20_000
+ATTACHMENT_BYTES = 25 * 1024 * 1024  # Combined size per message, including local files.
+ATTACHMENT_COUNT = 10
 SEND_ID = re.compile(r"^[A-Za-z0-9_-]{8,64}$")
 TIMEOUT_SECONDS = 1800
 UNTRACKED_LIMIT = 200  # New files the Changes view lists; more are counted, not shown.
@@ -57,7 +62,7 @@ FULL_ACCESS = {"claude": ["claude", "{options}", "-p", "--output-format", "strea
                "codex": ["danger-full-access" if part == "workspace-write" else part for part in tasks.PROVIDERS["codex"]]}
 # ADR-0052: Gemini conversations, through agy with the keeper's own agy setup. The message goes on stdin as one stream-json line.
 # Edit and read deny every command, sandboxed or not, since the keeper's allow list would run some outside agy's sandbox; edit
-# writes only in the worktree (agy refuses a write outside it headless), and read writes nowhere in it. Full access is unprobed.
+# writes only in the worktree (agy refuses a write outside it headless), and read denies file writes.
 GEMINI = {mode: ["agy", "{options}", "--input-format", "stream-json", "--output-format", "stream-json", "--print=", *flags]
           for mode, flags in (("full", ["--dangerously-skip-permissions"]), ("edit", ["--mode", "accept-edits", "--settings", "{settings}"]),
                               ("read", ["--mode", "plan", "--settings", "{settings}"]))}
@@ -117,6 +122,16 @@ def options() -> dict:
         allowed = [provider for provider in project.get("providers", []) if provider in PROVIDERS]
         found[name] = {"providers": allowed, "models": {provider: _default_model(name, provider) for provider in allowed}}
     return {"projects": found, "modes": list(MODES),
+            "capabilities": {
+                "claude": {"read": "Read and search files. Shell commands are unavailable.",
+                           "edit": "Edit in a worktree. Most shell commands ask for approval.",
+                           "full": "Run commands and edit files without approval or a sandbox."},
+                "codex": {"read": "Read files and run commands in a read-only sandbox.",
+                          "edit": "Edit in a worktree and run commands in a sandbox.",
+                          "full": "Run commands and edit files without approval or a sandbox."},
+                "antigravity": {"read": "Read files in plan mode. File edits and shell commands are denied.",
+                                "edit": "Edit files in a worktree. Shell commands are denied.",
+                                "full": "Run commands and edit files without approval prompts."}},
             "agents": {"claude": {"models": [{"id": model, "name": name, "efforts": list(EFFORTS["claude"]), "default_effort": None,
                                               "current": True} for model, name in CLAUDE_MODELS.items()], "efforts": list(EFFORTS["claude"])},
                        "codex": {"models": codex, "efforts": list(EFFORTS["codex"])},
@@ -146,15 +161,19 @@ def _models(provider: str) -> list[dict]:
 
 def _parse_agy_catalog(text: str) -> list[dict]:
     """`agy models` prints one `id<TAB>Display Name (Effort)` line per model and effort; this groups them into one model each, with
-    its display name and efforts. Ids without an effort (the Orchestrators) and Claude models, which Claude Code runs, are left out."""
+    its display name and efforts. Orchestrators keep their native IDs and labels."""
     models: dict[str, dict] = {}
     for line in text.splitlines():
         slug, _, label = line.partition("\t")
-        found, name = AGY_EFFORT.fullmatch(slug.strip()), re.fullmatch(r"(.+?) \([^()]+\)", label.strip())
-        if not found or not name or not MODEL_NAME.fullmatch(found.group(1)) or found.group(1).startswith("claude"):
+        slug, label = slug.strip(), label.strip()
+        if not label or slug.startswith("claude") or not MODEL_NAME.fullmatch(slug):
             continue
-        row = models.setdefault(found.group(1), {"id": found.group(1), "name": name.group(1), "efforts": [], "default_effort": None, "current": True})
-        row["efforts"].append(found.group(2))
+        found = AGY_EFFORT.fullmatch(slug)
+        model = found.group(1) if found else slug
+        name = label.rsplit(" (", 1)[0] if found and label.endswith(")") else label
+        row = models.setdefault(model, {"id": model, "name": name, "efforts": [], "default_effort": None, "current": True})
+        if found and found.group(2) not in row["efforts"]:
+            row["efforts"].append(found.group(2))
     for row in models.values():
         row["efforts"].sort(key=EFFORTS["antigravity"].index)
     return list(models.values())
@@ -182,10 +201,10 @@ def _parse_catalog(text: str) -> list[dict]:
 
 def _efforts(provider: str, model: str | None) -> list[str]:
     listed = next((row["efforts"] for row in _models(provider) if row["id"] == model), None) if provider in ("codex", "antigravity") else None
-    return listed or list(EFFORTS[provider])
+    return list(EFFORTS[provider]) if listed is None else listed
 
 
-def _choice(project: str, provider: str, model: str | None, effort: str) -> tuple[str | None, str]:
+def _choice(project: str, provider: str, model: str | None, effort: str | None) -> tuple[str | None, str | None]:
     """A model and effort Hearth will pass to the CLI, or the refusal; an empty model means the project's default."""
     model = (model or "").strip() or _default_model(project, provider)
     if model and not MODEL_NAME.fullmatch(model):
@@ -193,13 +212,19 @@ def _choice(project: str, provider: str, model: str | None, effort: str) -> tupl
     if provider == "antigravity" and model and (found := AGY_EFFORT.fullmatch(model)):
         model = found.group(1)  # agy refuses an id naming one effort with --effort naming another (agy 1.5.28), so effort goes apart.
     allowed = _efforts(provider, model)
+    if not allowed:
+        if effort:
+            raise SessionError(f"{model or 'This model'} does not offer effort settings.")
+        return model, None
+    if effort is None:
+        effort = "medium" if "medium" in allowed else allowed[0]
     if effort not in allowed:
         raise SessionError(f"{model or 'This model'} does not offer {effort} effort. Choose one of: {', '.join(allowed)}.")
     return model, effort
 
 
 def create(project: str, provider: str, mode: str, model: str | None, effort: str | None, request: str) -> dict:
-    """A new session with its own worktree and no turn yet: starting a conversation runs no model (ADR-0041)."""
+    """Create a conversation without running a model (ADR-0041). Only editing modes need a worktree."""
     projects = tasks._projects()
     if project not in projects:
         raise SessionError(f"No project {project}. Next: add it to ~/.hearth/projects.json")
@@ -207,29 +232,37 @@ def create(project: str, provider: str, mode: str, model: str | None, effort: st
         raise SessionError(f"{project} does not offer {provider} for sessions. Next: choose one of: {', '.join(options()['projects'][project]['providers']) or 'none'}")
     if mode not in MODES or not SEND_ID.match(request or ""):
         raise SessionError("Choose what it can do, then try again. If this keeps happening, reload the window.")
-    model, effort = _choice(project, provider, model, "medium" if effort is None else effort)
+    model, effort = _choice(project, provider, model, effort)
     with _create_lock:
         existing = next((summary(task) for task in _sessions() if task.get("request") == request), None)
         if existing:  # The same click arriving twice makes one conversation.
             return existing
-        repo = Path(projects[project]["path"]).expanduser()
-        try:
-            base = tasks._git(repo, "rev-parse", "HEAD").strip()
-        except (OSError, subprocess.CalledProcessError):
-            raise SessionError(f"{project}'s folder {repo} is not a Git repository with a commit. Next: fix its path in ~/.hearth/projects.json") from None
+        repo = Path(projects[project]["path"]).expanduser().resolve()
+        if not repo.is_dir():
+            raise SessionError(f"{project}'s folder {repo} does not exist. Next: choose an existing directory.")
+        base = branch = worktree = None
+        copied = []
+        if mode != "read":
+            try:
+                base = tasks._git(repo, "rev-parse", "--verify", "HEAD^{commit}").strip()
+            except (OSError, subprocess.CalledProcessError):
+                raise SessionError(f"{project}'s folder is not a Git repository with a commit. Choose Read mode, "
+                                   "or add a Git commit before starting an editing conversation.") from None
         session_id = time.strftime("%Y%m%d-%H%M%S")
         for suffix in range(2, 100):
             if not (tasks._home() / "tasks" / session_id).exists():
                 break
             session_id = f"{time.strftime('%Y%m%d-%H%M%S')}-{suffix}"
         task_dir = tasks._home() / "tasks" / session_id
-        worktree = tasks._home() / "worktrees" / project / session_id
-        tasks._git(repo, "worktree", "add", "-q", "-b", f"hearth/{session_id}", str(worktree), base)
+        if base is not None:
+            branch = f"hearth/{session_id}"
+            worktree = tasks._home() / "worktrees" / project / session_id
+            tasks._git(repo, "worktree", "add", "-q", "-b", branch, str(worktree), base)
+            copied = tasks._copy_local(repo, worktree)
         task_dir.mkdir(parents=True)
-        copied = tasks._copy_local(repo, worktree)
         task = {"id": session_id, "kind": KIND, "project": project, "goal": "New conversation", "status": "done", "stop_reason": None,
-                "runs": [], "created": tasks._now(), "finished": None, "branch": f"hearth/{session_id}", "base": base,
-                "worktree": str(worktree), "copied": copied, "request": request,
+                "runs": [], "created": tasks._now(), "finished": None, "branch": branch, "base": base, "folder": str(repo),
+                "worktree": str(worktree) if worktree is not None else None, "copied": copied, "request": request,
                 "session": {"provider": provider, "mode": mode, "model": model or None, "effort": effort, "cli_session": None}}
         tasks._write(task_dir, task)
         return summary(task)
@@ -248,11 +281,76 @@ def choose(session_id: str, model: str | None, effort: str | None) -> dict:
 def _apply_choice(task: dict, model: str | None, effort: str | None) -> None:
     settings = task["session"]
     settings["model"], settings["effort"] = _choice(task["project"], settings["provider"], settings["model"] if model is None else model,
-                                                    settings["effort"] if effort is None else effort)
+                                                    settings["effort"] if model is None and effort is None else effort)
+
+
+def _save_attachments(task_dir: Path, attachments: list[dict] | None) -> list[dict]:
+    """Validate the whole batch before writing any uploads, then return only local file metadata."""
+    if attachments is None:
+        return []
+    if not isinstance(attachments, list) or len(attachments) > ATTACHMENT_COUNT:
+        raise SessionError(f"Attach up to {ATTACHMENT_COUNT} files per message.")
+    remaining = ATTACHMENT_BYTES
+    too_large = f"Attachments must total at most {ATTACHMENT_BYTES // (1024 * 1024)} MiB per message."
+    metadata, uploads = [], []
+    for entry in attachments:
+        name = entry.get("name") if isinstance(entry, dict) else None
+        if (not isinstance(name, str) or not name.strip() or not name.isprintable() or name in (".", "..")
+                or "/" in name or "\\" in name or len(name.encode("utf-8")) > 200):
+            raise SessionError("Choose an attachment with a valid filename, without folder separators.")
+        if set(entry) == {"name", "path"} and isinstance(entry["path"], str) and entry["path"]:
+            try:
+                path = Path(entry["path"]).expanduser().resolve(strict=True)
+                if not str(path).isprintable() or not path.is_file():
+                    raise OSError("Not a regular file")
+                with path.open("rb") as source:
+                    size = os.fstat(source.fileno()).st_size
+            except (OSError, ValueError, RuntimeError):
+                raise SessionError(f"Hearth could not read the attachment {name}. Choose a readable local file.") from None
+            metadata.append({"name": name, "path": str(path)})
+        elif set(entry) == {"name", "data_base64"} and isinstance(entry["data_base64"], str):
+            encoded = entry["data_base64"]
+            if len(encoded) > 4 * ((remaining + 2) // 3):
+                raise SessionError(too_large)
+            try:
+                data = base64.b64decode(encoded, validate=True)
+            except (binascii.Error, ValueError):
+                raise SessionError(f"Hearth could not decode the attachment {name}. Try attaching it again.") from None
+            size = len(data)
+            metadata.append({"name": name})
+            uploads.append((metadata[-1], data))
+        else:
+            raise SessionError("An attachment needs a local file path or uploaded file data.")
+        remaining -= size
+        if remaining < 0:
+            raise SessionError(too_large)
+    if uploads:
+        directory = task_dir.resolve() / "attachments"
+        try:
+            directory.mkdir(mode=0o700, exist_ok=True)
+            with ExitStack() as directory_scope, ExitStack() as rollback:
+                fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+                directory_scope.callback(os.close, fd)
+                for item, data in uploads:
+                    filename = item["name"]
+                    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+                    try:
+                        output = os.open(filename, flags, 0o600, dir_fd=fd)
+                    except FileExistsError:
+                        filename = f"{os.urandom(8).hex()}-{filename}"
+                        output = os.open(filename, flags, 0o600, dir_fd=fd)
+                    rollback.callback(os.unlink, filename, dir_fd=fd)
+                    with os.fdopen(output, "wb") as stream:
+                        stream.write(data)
+                    item["path"] = str(directory / filename)
+                rollback.pop_all()
+        except OSError as exc:
+            raise SessionError(f"Hearth could not save the attachments: {exc}") from None
+    return metadata
 
 
 def send(session_id: str, message: str, send_id: str, draft_at: int | None = None, model: str | None = None, effort: str | None = None,
-         queued: bool = False) -> dict:
+         queued: bool = False, attachments: list[dict] | None = None) -> dict:
     """Start a turn with the keeper's message; the same send ID, retried, returns that turn instead of sending again.
 
     `draft_at` is the draft version the message came from: a started turn clears that draft, and no older save brings it back.
@@ -270,6 +368,8 @@ def send(session_id: str, message: str, send_id: str, draft_at: int | None = Non
         repeat = next((run for run in task["runs"] if run.get("send_id") == send_id), None)
         if repeat is not None:
             return summary(task)  # Recorded already, in whatever state it is in, including interrupted: never relaunched.
+        if task.get("archived"):
+            raise SessionError("This conversation is archived. Start a new conversation to send a message.", 409)
         waiting = task.get("queued") or {}
         if queued and waiting.get("send_id") != send_id:
             return summary(task)
@@ -281,7 +381,8 @@ def send(session_id: str, message: str, send_id: str, draft_at: int | None = Non
             raise SessionError("A turn is still running in this conversation. Next: wait for it, or stop it.", 409)
         _apply_choice(task, model, effort)  # In this lock, after the repeat check: a refusal or a retry changes nothing.
         settings = task["session"]
-        tampered = tasks._tampered(task, task_dir)  # The same refusal as a task's: agent-written settings, or an unlinked sign-in.
+        # A direct read is like a retro in the project folder: there is no worktree configuration to compare with a base.
+        tampered = tasks._tampered(task if task["worktree"] else {**task, "worktree": str(tasks._repo(task))}, task_dir)
         if tampered:
             raise SessionError(f"Hearth will not continue this conversation: {tampered[1]} Next: start a new conversation.", 409)
         if _full_setup(settings) and (changed := _config_changed(task)):
@@ -290,6 +391,8 @@ def send(session_id: str, message: str, send_id: str, draft_at: int | None = Non
         slot = "implement" if settings["mode"] in ("edit", "full") else "support"
         if tasks._busy(slot) >= tasks.SLOTS[slot]:
             raise SessionError(f"All {tasks.SLOTS[slot]} {slot} slots are in use. Next: wait for a run to finish, or stop one.", 409)
+        attached = (waiting.get("attachments", []) if waiting.get("send_id") == send_id and attachments is None
+                    else _save_attachments(task_dir, attachments))
         run_dir = f"{len(task['runs']) + 1:02d}-session-{settings['provider']}"
         (task_dir / "runs" / run_dir).mkdir(parents=True)
         record = {"dir": run_dir, "role": KIND, "provider": settings["provider"], "model": settings["model"], "effort": settings["effort"],
@@ -307,6 +410,10 @@ def send(session_id: str, message: str, send_id: str, draft_at: int | None = Non
                 settings["turn_check"] = project.get("turn_check")  # What Codex was told, for the commands note.
                 (task_dir / "runs" / run_dir / "developer_instructions.md").write_text(instructions, encoding="utf-8")
             record.update(fingerprint=_fingerprint(task), host_check=project.get("check"))  # Taken now: settling never reads projects.json.
+        if attached:
+            record["attachments"] = attached
+            paths = "\n".join(f"- {json.dumps(item['path'], ensure_ascii=False)}" for item in attached)
+            prompt = f"Local attachments (read these files for this message):\n{paths}\n\n{prompt}"
         (task_dir / "runs" / run_dir / "prompt.md").write_text(prompt, encoding="utf-8")  # ADR-0024: exactly what goes on stdin.
         task["runs"].append(record)  # Recorded before launch, so a retry after a crash finds it and never sends twice.
         if task["goal"] == "New conversation":
@@ -346,7 +453,8 @@ def send(session_id: str, message: str, send_id: str, draft_at: int | None = Non
     return {**summary(task), "draft_cleared": cleared}
 
 
-def queue(session_id: str, message: str, send_id: str, model: str | None = None, effort: str | None = None) -> dict:
+def queue(session_id: str, message: str, send_id: str, model: str | None = None, effort: str | None = None,
+          attachments: list[dict] | None = None) -> dict:
     """Keep one message to start once the running turn, and the check after it, end done; queueing again replaces it.
     With no turn running it is refused, and the page sends the message instead."""
     if not SEND_ID.match(send_id or ""):
@@ -359,12 +467,17 @@ def queue(session_id: str, message: str, send_id: str, model: str | None = None,
         task = tasks._read(task_dir)
         if (task.get("queued") or {}).get("send_id") == send_id or any(run.get("send_id") == send_id for run in task["runs"]):
             return summary(task)  # A retry: queued already, or started.
+        if task.get("archived"):
+            raise SessionError("This conversation is archived. Start a new conversation to queue a message.", 409)
         if not task["runs"] or task["runs"][-1].get("finished"):
             raise SessionError("No turn is running. Next: send it.", 409)
         settings = task["session"]
         _choice(task["project"], settings["provider"], settings["model"] if model is None else model,
-                settings["effort"] if effort is None else effort)  # Refused now, not when it is due.
+                settings["effort"] if model is None and effort is None else effort)  # Refused now, not when it is due.
+        attached = _save_attachments(task_dir, attachments)
         task["queued"] = {"message": message, "send_id": send_id, "model": model, "effort": effort, "at": tasks._now(), "held": None}
+        if attached:
+            task["queued"]["attachments"] = attached
         tasks._write(task_dir, task)
         return summary(task)
 
@@ -487,8 +600,45 @@ def _owned_elsewhere(record: dict) -> bool:
     return bool(owner and owner != os.getpid() and record.get("owner_identity") and tasks._identity(owner) == record["owner_identity"])
 
 
-def listing() -> dict:
-    return {"sessions": [summary(task) for task in _sessions()], "options": options(), "usage": _usage()}
+def archive(session_id: str, force: bool = False) -> dict:
+    """Remove a conversation's Git resources and keep its conversation record."""
+    task_dir = _dir(session_id)
+    with tasks._task_lock(task_dir):
+        task = tasks._read(task_dir)
+        if task.get("archived"):
+            return summary(task)
+        if task["runs"] and not task["runs"][-1].get("finished"):
+            raise SessionError("A turn is still running. Wait for it to finish or stop it before archiving.", 409)
+        if task["worktree"]:
+            worktree = Path(task["worktree"])
+            branch = task["branch"]
+            if (worktree != tasks._home() / "worktrees" / task["project"] / session_id or worktree.is_symlink()
+                    or branch != f"hearth/{session_id}"):
+                raise SessionError("This conversation's worktree or branch does not match the one Hearth created.", 409)
+            try:
+                repo = Path(task["folder"]) if task.get("folder") else tasks._repo(task)
+                registered = tasks._git(repo, "worktree", "list", "--porcelain", "-z").split("\0")
+                if f"worktree {worktree.resolve()}" in registered:
+                    if not force and worktree.exists() and _git(task, "status", "--porcelain", "--untracked-files=all", check=True).stdout:
+                        raise SessionError("The worktree has uncommitted or untracked changes. Commit them or force archive to discard them.", 409)
+                    tasks._git(repo, "worktree", "remove", *(["--force"] if force else []), str(worktree))
+                elif worktree.exists():
+                    raise SessionError("Hearth could not find this worktree in Git. Check the work folder before archiving.", 409)
+                if tasks._git(repo, "branch", "--list", branch).strip():
+                    tasks._git(repo, "branch", "-D", branch)
+            except (KeyError, OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
+                detail = _last_line(exc.stderr) if isinstance(exc, subprocess.CalledProcessError) else str(exc)
+                raise SessionError(f"Hearth could not archive this conversation's worktree or branch: {detail}", 409) from None
+        task.update(archived=True, worktree=None, branch=None, base=None)
+        if task.get("queued") and not task["queued"].get("held"):
+            task["queued"]["held"] = "This conversation was archived."
+        tasks._write(task_dir, task)
+        return summary(task)
+
+
+def listing(include_archived: bool = False) -> dict:
+    return {"sessions": [summary(task) for task in _sessions() if include_archived or not task.get("archived")],
+            "options": options(), "usage": _usage()}
 
 
 def _usage() -> list[dict]:
@@ -524,6 +674,8 @@ def save_draft(session_id: str, text: str, at: int) -> dict:
 def changes(session_id: str) -> dict:
     """What the session's worktree changed since its base, in the task diff's shape: git read commands only, without the index lock."""
     task = tasks._read(_dir(session_id))
+    if not task["worktree"]:
+        return {"session": task["id"], "files": [], "untracked_hidden": 0, "diff": None, "added": 0, "removed": 0, "truncated": False}
     git = lambda *args: _git(task, *args)  # noqa: E731
     tracked = git("diff", "--no-color", "--no-ext-diff", "--no-textconv", task["base"])
     names = git("diff", "--name-status", "-z", "--no-renames", task["base"])
@@ -560,20 +712,23 @@ def _mine(task: dict) -> list[str]:
 
 
 def open_folder(session_id: str) -> dict:
-    """Open the session's own worktree in Finder (ADR-0044): only the folder Hearth made for it, never a path from the request."""
+    """Open the session's worktree or read-only project folder in Finder (ADR-0044)."""
     task = tasks._read(_dir(session_id))
-    expected = tasks._home() / "worktrees" / task["project"] / task["id"]
-    worktree = Path(task["worktree"])
-    if worktree != expected or worktree.is_symlink() or not worktree.is_dir():
-        raise SessionError("This conversation's work folder is missing or not the one Hearth made, so Hearth will not open it.", 409)
+    if task.get("archived"):
+        raise SessionError("This conversation is archived and has no work folder.", 409)
+    folder = Path(task["worktree"] or task["folder"])
+    if task["worktree"] and (folder != tasks._home() / "worktrees" / task["project"] / task["id"] or folder.is_symlink()):
+        raise SessionError("This conversation's work folder does not match the one Hearth made.", 409)
+    if not folder.is_dir():
+        raise SessionError("This conversation's work folder is missing.", 409)
     try:
-        opened = subprocess.run(["open", str(worktree)], capture_output=True, text=True, timeout=30)
+        opened = subprocess.run(["open", str(folder)], capture_output=True, text=True, timeout=30)
     except (OSError, subprocess.TimeoutExpired) as exc:
-        raise SessionError(f"Hearth could not open the work folder: {exc}. It is {worktree}.", 500) from None
+        raise SessionError(f"Hearth could not open the work folder: {exc}. It is {folder}.", 500) from None
     if opened.returncode:
         reason = (opened.stderr or "").strip().splitlines()[-1:] or [f"open exited with {opened.returncode}"]
-        raise SessionError(f"Hearth could not open the work folder: {reason[0]} It is {worktree}.", 500)
-    return {"opened": str(worktree)}
+        raise SessionError(f"Hearth could not open the work folder: {reason[0]} It is {folder}.", 500)
+    return {"opened": str(folder)}
 
 
 def publish(session_id: str) -> dict:
@@ -584,6 +739,8 @@ def publish(session_id: str) -> dict:
         task = tasks._read(task_dir)
         if task["runs"] and not task["runs"][-1].get("finished"):
             raise SessionError("A turn is still running in this conversation. Next: wait for it, or stop it.", 409)
+        if not task["worktree"]:
+            raise SessionError("This conversation has no Git worktree to publish. Start an editing conversation to publish changes.", 409)
         branch, title = task["branch"], task["goal"]
         try:
             # Named one by one, as git add fails when an exclusion names an ignored file, such as copied-in guidance.
@@ -650,7 +807,7 @@ def summary(task: dict, turns: bool = False) -> dict:
              "provider": task["session"]["provider"], "mode": task["session"]["mode"], "model": task["session"]["model"],
              "effort": task["session"]["effort"], "resumable": bool(task["session"]["cli_session"]), "turn_count": len(replies),
              "updated": (last or {}).get("finished") or (last or {}).get("started") or task["created"], "worktree": task["worktree"],
-             "pr": (task.get("pr") or {}).get("url"), "queued": task.get("queued")}
+             "pr": (task.get("pr") or {}).get("url"), "queued": task.get("queued"), "archived": task.get("archived", False)}
     # ADR-0045: the turn waits on the keeper's answer to a command; the Inbox lists it. Not while interrupted: none can be answered.
     found["asking"] = found["status"] == "running" and any(not entry.get("decision") for entry in last.get("approvals") or [])
     if turns:
@@ -684,7 +841,7 @@ def summary(task: dict, turns: bool = False) -> dict:
                                                    "left_running", "left_in_folder", "cleanup_unchecked", "denied", "model_refused", "approvals",
                                                    "claude_code_version")}
             if run["role"] != CHECK:
-                found["turns"].append({**shown, "check": None})
+                found["turns"].append({**shown, "check": None, "attachments": run.get("attachments", [])})
             elif found["turns"]:
                 found["turns"][-1]["check"] = {**shown, "command": run.get("command"), "tail": _tail(tasks._home() / "tasks" / task["id"], run)}
     return found
@@ -700,12 +857,16 @@ def _tail(task_dir: Path, record: dict) -> str | None:
 
 def _launch(task: dict, task_dir: Path, record: dict, message: str, instructions: str | None = None) -> subprocess.Popen:
     settings, project = task["session"], tasks._projects()[task["project"]]
+    cwd = Path(task["worktree"] or task["folder"])
     full = _full_setup(settings)
+    claude = settings["provider"] == "claude"
+    attachments = record.get("attachments", [])
+    redact_media = claude and bool(attachments)
     table = FULL_ACCESS if settings["mode"] == "full" else getattr(tasks, MODES[settings["mode"]])
     gemini = settings["provider"] == "antigravity"
     template = CONVERSATION[settings["provider"]] if full else GEMINI[settings["mode"]] if gemini else table[settings["provider"]]
     if full:
-        if excluded := _excluded_commands(Path(task["worktree"])):
+        if excluded := _excluded_commands(cwd):
             raise LaunchRefused(f"sandbox_excluded_commands: {excluded} sets sandbox.excludedCommands, and Claude Code runs an excluded "
                                 "command outside its sandbox without asking. Next: remove that setting, then send again.")
         guard = _git_guard(task)
@@ -716,17 +877,28 @@ def _launch(task: dict, task_dir: Path, record: dict, message: str, instructions
         if not project.get("turn_check"):  # ADR-0046: only the check that works inside the sandbox runs without asking.
             template = [part for part in template if part not in ("--allowedTools", "Bash({check} *)")]
     elif gemini:  # ADR-0052: merged with the keeper's own agy settings, where a deny wins over any allow.
-        denied = ["command(*)"] + ([f"write_file({task['worktree']})"] if settings["mode"] == "read" else [])
+        denied = ["command(*)"] + (["write_file(*)"] if settings["mode"] == "read" else [])
         cli_settings = json.dumps({"permissions": {"deny": denied}})
     else:
-        cli_settings = tasks._claude_settings(Path(task["worktree"]))
+        cli_settings = tasks._claude_settings(cwd)
+    if redact_media and settings["mode"] != "full":
+        # Read rules use gitignore syntax and // anchors at the filesystem root.
+        paths = [re.sub(r"([\\*?\[\] ])", r"\\\1", item["path"]) for item in attachments]
+        cli_settings = json.dumps({**json.loads(cli_settings), "permissions": {"allow": [f"Read(/{path})" for path in paths]}})
     # With no model (agy's catalog could not be read), no effort either: agy's own default may name an effort that conflicts with it.
-    effort = None if gemini and not settings["model"] else settings["effort"]
+    effort = None if gemini and not settings["model"] else settings["effort"] or None
     argv = tasks._argv(template, settings["provider"], message, (project.get("turn_check") if full else project.get("check")) or "true",
                        settings["model"], effort, settings=cli_settings)
     if instructions:
         argv[argv.index("--json") + 1:argv.index("--json") + 1] = ["-c", f"developer_instructions={json.dumps(instructions)}"]  # A TOML string.
     argv = _resumable(argv, settings["provider"], settings["cli_session"], asks=full)
+    if settings["provider"] == "codex":
+        images = [item["path"] for item in attachments
+                  if Path(item["path"]).suffix.lower() in {".png", ".jpg", ".jpeg", ".gif", ".webp"}]
+        flags = ["--skip-git-repo-check"] if not task["worktree"] else []
+        for image in images:
+            flags.extend(("--image", image))
+        argv[argv.index("--json"):argv.index("--json")] = flags
     record["argv"] = argv  # It holds no message text, which goes on stdin.
     run_dir = task_dir / "runs" / record["dir"]
     events, errors = (run_dir / "events.jsonl").open("w", encoding="utf-8"), (run_dir / "stderr.txt").open("w", encoding="utf-8")
@@ -741,23 +913,25 @@ def _launch(task: dict, task_dir: Path, record: dict, message: str, instructions
         with _active_lock:  # One step with stop_all's look, so no turn starts that quitting has already passed.
             if _quitting:
                 raise LaunchRefused("hearth_quitting: Hearth was quitting, so it started nothing. Next: send again.")
-            process = subprocess.Popen(argv, cwd=task["worktree"], stdin=subprocess.PIPE, stdout=subprocess.PIPE if full else events,
+            process = subprocess.Popen(argv, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE if full or redact_media else events,
                                        stderr=errors, text=True, encoding="utf-8", errors="replace", start_new_session=True, env=env)
             _active[task["id"]] = process  # Tracked before anything else can fail, so quitting always finds and stops it.
     finally:
         events.close()
         errors.close()
+    if full or redact_media:
+        stream = {"process": process, "pending": {}, "timers": {}, "redact_media": redact_media,
+                  "init": f"hearth-{os.urandom(4).hex()}" if full else None}
+        with _active_lock:
+            _streams[task["id"]] = stream
+        stream["reader"] = threading.Thread(target=_read_stream, args=(task_dir, task["id"], run_dir / "events.jsonl", stream), daemon=True)
+        stream["reader"].start()
     if not full:
         process.stdin.write(json.dumps({"event": "user", "message": {"content": message}}) + "\n" if gemini else message)
         process.stdin.close()
         return process
     # ADR-0045: the turn's stdin stays open for answers to its command requests, and its stdout is read here, line by line.
     os.set_blocking(process.stdin.fileno(), False)
-    stream = {"process": process, "pending": {}, "timers": {}, "init": f"hearth-{os.urandom(4).hex()}"}
-    with _active_lock:
-        _streams[task["id"]] = stream
-    stream["reader"] = threading.Thread(target=_read_stream, args=(task_dir, task["id"], run_dir / "events.jsonl", stream), daemon=True)
-    stream["reader"].start()
 
     def begin() -> None:  # Its own thread: a long message waits for Claude Code to start reading, and send() does not wait with it.
         opening = ({"type": "control_request", "request_id": stream["init"], "request": {"subtype": "initialize", "hooks": None}},
@@ -787,22 +961,26 @@ def _tell(process: subprocess.Popen, message: dict, seconds: float = WRITE_SECON
 
 
 def _read_stream(task_dir: Path, session_id: str, events_path: Path, stream: dict) -> None:
-    """Copy the turn's stdout to its events file as it arrives, unchanged, and act on what Claude Code asks its host."""
+    """Record Claude Code's events and handle permission requests when Hearth owns the approval stream."""
     process, ready, run = stream["process"], threading.Event(), events_path.parent.name
-    watchdog = stream["watchdog"] = threading.Timer(
-        INITIALIZE_SECONDS, lambda: ready.is_set() or _protocol_changed(task_dir, run, process, "Claude Code did not answer initialize"))
-    watchdog.daemon = True
-    watchdog.start()
+    watchdog = None
+    if stream["init"]:
+        watchdog = stream["watchdog"] = threading.Timer(
+            INITIALIZE_SECONDS, lambda: ready.is_set() or _protocol_changed(task_dir, run, process, "Claude Code did not answer initialize"))
+        watchdog.daemon = True
+        watchdog.start()
     try:
         with events_path.open("a", encoding="utf-8") as events:
             for line in process.stdout:
-                events.write(line)
-                events.flush()
                 try:
                     event = json.loads(line)
                 except ValueError:
-                    continue
-                if not isinstance(event, dict):
+                    event = None
+                if stream["redact_media"] and isinstance(event, dict) and transcript._strip_claude_media(event):
+                    line = json.dumps(event) + "\n"
+                events.write(line)
+                events.flush()
+                if not stream["init"] or not isinstance(event, dict):
                     continue
                 if event.get("type") == "control_response":
                     reply = event.get("response") if isinstance(event.get("response"), dict) else {}
@@ -819,7 +997,8 @@ def _read_stream(task_dir: Path, session_id: str, events_path: Path, stream: dic
     except (OSError, ValueError):
         pass  # The pipe or the events file went away; the turn's watcher settles it from its exit.
     finally:
-        watchdog.cancel()
+        if watchdog:
+            watchdog.cancel()
         process.stdout.close()
 
 
@@ -1093,6 +1272,8 @@ def _settle(task_dir: Path, exit_code: int | None = None, pid: int | None = None
 def _start_check(task: dict, task_dir: Path, check: str) -> None:
     """ADR-0047: run the project's check after a Codex turn that changed the worktree, outside the sandbox, launched like a
     turn (its own group, the run's marker, its identity, the timeout) so Stop, Quit, the timeout and recovery end it as one."""
+    if not task["worktree"]:
+        return
     run_dir = f"{len(task['runs']) + 1:02d}-{CHECK}"
     (task_dir / "runs" / run_dir).mkdir(parents=True)
     record = {"dir": run_dir, "role": CHECK, "provider": "hearth", "command": check, "started": tasks._now(), "finished": None,
@@ -1222,6 +1403,8 @@ def _denied(text: str) -> list[str] | None:
 def _fingerprint(task: dict) -> str | None:
     """HEAD, the tracked diff against the base, and every untracked file's name and content, without Hearth's own files;
     None when Git cannot say."""
+    if not task["worktree"]:
+        return None
     mine = _mine(task)
     try:
         digest = hashlib.sha256()

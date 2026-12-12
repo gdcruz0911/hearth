@@ -86,6 +86,24 @@ class TranscriptTests(unittest.TestCase):
 
         self.assertTrue(item["text"].endswith("[5 more characters in the run's events.jsonl]"))
 
+    def test_document_payloads_are_removed_while_attachment_metadata_is_preserved(self) -> None:
+        event = {"type": "user", "message": {"content": [
+            {"type": "tool_result", "content": [{"type": "text", "text": "Read one page."},
+                                               {"type": "document", "source": {"type": "base64", "data": "eA=="}}]}]},
+                 "tool_use_result": {"type": "pdf", "file": {"base64": "eA==", "originalSize": 1}}}
+        self.assertTrue(transcript._strip_claude_media(event))
+        self.assertNotIn("eA==", json.dumps(event))
+        self.run_with("claude", (json.dumps(event) + "\n").encode())
+        task_path = self.task_dir / "task.json"
+        record = json.loads(task_path.read_text(encoding="utf-8"))
+        attachments = [{"name": "sample.pdf", "path": "/tmp/attachments/sample.pdf"}]
+        record["runs"][0]["attachments"] = attachments
+        task_path.write_text(json.dumps(record), encoding="utf-8")
+
+        shown = transcript.read("20260930-120000", "01-implement-claude", 0)
+        self.assertEqual(shown["attachments"], attachments)
+        self.assertEqual(shown["items"][0]["text"].strip(), "Read one page.")
+
 
 class DiffTests(unittest.TestCase):
     """The dashboard's diff pane reads a task's saved diff.patch, for the person only."""

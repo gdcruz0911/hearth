@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import contextlib
 import io
 import json
@@ -53,6 +54,10 @@ while os.environ.get("FAKE_WAIT") and not (Path.home() / ".fake-go").exists():  
     time.sleep(0.05)
 def emit(event):
     print(json.dumps(event), flush=True)
+if not codex and os.environ.get("FAKE_MEDIA"):
+    media = {"type": "image", "source": {"type": "base64", "data": os.environ["FAKE_MEDIA"]}}
+    emit({"type": "user", "message": {"content": [{"type": "tool_result", "content": [media]}]},
+          "tool_use_result": {"type": "image", "file": {"base64": os.environ["FAKE_MEDIA"]}}})
 args = sys.argv[1:]
 model = args[args.index("-m" if codex else "--model") + 1] if ("-m" if codex else "--model") in args else None
 if scenario in ("detach", "detach-wait"):
@@ -270,6 +275,154 @@ CONVERSATION, FULL_ACCESS, GEMINI = dict(sessions.CONVERSATION), dict(sessions.F
 
 
 class SessionTests(SessionTestCase):
+    def test_read_conversations_use_the_project_folder_without_a_branch(self) -> None:
+        branches = git(self.repo, "branch", "--list")
+        for folder in (self.repo, self.home / "plain", self.home / "unborn"):
+            folder.mkdir(exist_ok=True)
+            if folder.name == "unborn":
+                git(folder, "init")
+            original = self.repo
+            self.repo = folder
+            self.write_projects(check="exit 9", providers=("claude", "codex", "antigravity"))
+            session_id = self.new("codex", "read")
+            task = self.only_task_by_id(session_id)
+            self.assertEqual((task["worktree"], task["branch"], task["base"]), (None, None, None))
+            with mock.patch.object(sessions.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, "", "")) as run:
+                self.assertEqual(sessions.open_folder(session_id), {"opened": str(folder.resolve())})
+            run.assert_called_once()
+            self.assertEqual(sessions.changes(session_id)["files"], [])
+            self.assertIsNone(sessions.changes(session_id)["diff"])
+            with self.assertRaisesRegex(sessions.SessionError, "worktree"):
+                sessions.publish(session_id)
+            if folder != original:
+                for mode in ("edit", "full"):
+                    with self.assertRaisesRegex(sessions.SessionError, "Git repository with a commit"):
+                        self.new("codex", mode)
+            for send_id in ("send-0001", "send-0002"):
+                sessions.send(session_id, "Look", send_id)
+                self.assertIsNone(self.settled(session_id)["turns"][-1]["check"])
+                self.assertEqual(self.calls()[-1]["cwd"], str(folder.resolve()))
+                self.assertIn("--skip-git-repo-check", self.calls()[-1]["argv"])
+            self.assertTrue(sessions.archive(session_id)["archived"])
+            self.assertTrue(folder.is_dir())
+            self.repo = original
+        self.assertEqual(git(self.repo, "branch", "--list"), branches)
+
+    def test_archive_protects_dirty_work_and_keeps_the_conversation(self) -> None:
+        session_id = self.new()
+        task = self.only_task()
+        worktree = Path(task["worktree"])
+        (worktree / "new.txt").write_text("keep me", encoding="utf-8")
+        with self.assertRaises(sessions.SessionError) as refused:
+            sessions.archive(session_id)
+        self.assertEqual(refused.exception.status, 409)
+        self.assertTrue(worktree.is_dir())
+        self.assertIn(task["branch"], git(self.repo, "branch", "--list"))
+
+        self.assertTrue(sessions.archive(session_id, force=True)["archived"])
+        self.assertFalse(worktree.exists())
+        self.assertNotIn(task["branch"], git(self.repo, "branch", "--list"))
+        self.assertEqual(sessions.listing()["sessions"], [])
+        self.assertEqual([row["id"] for row in sessions.listing(include_archived=True)["sessions"]], [session_id])
+        self.assertTrue(sessions.archive(session_id)["archived"])
+        self.assertTrue(sessions.detail(session_id)["archived"])
+        with self.assertRaisesRegex(sessions.SessionError, "archived"):
+            sessions.send(session_id, "Hello", "send-0001")
+        self.assertTrue(sessions.archive(self.new())["archived"])
+
+    def test_archive_refuses_a_running_turn_even_with_force(self) -> None:
+        with mock.patch.dict(os.environ, {"FAKE_WAIT": "1"}):
+            session_id = self.new()
+            sessions.send(session_id, "Look", "send-0001")
+            with self.assertRaises(sessions.SessionError) as refused:
+                sessions.archive(session_id, force=True)
+            self.assertEqual(refused.exception.status, 409)
+            (self.home / ".fake-go").touch()
+            self.settled(session_id)
+
+    def test_attachments_stay_out_of_messages_and_reach_each_cli(self) -> None:
+        local = self.home / "local [x]* file.txt"
+        local.write_text("local text", encoding="utf-8")
+        content = b"%PDF-1.7\nattachment"
+        encoded = base64.b64encode(content).decode()
+        image = {"name": "uploaded.png", "data_base64": "c2NyZWVuc2hvdA=="}
+        for provider in sessions.PROVIDERS:
+            with self.subTest(provider=provider):
+                session_id = self.new(provider, "read")
+                attachments = [{"name": local.name, "path": str(local)}, {"name": "uploaded.pdf", "data_base64": encoded}, image]
+                with mock.patch.dict(os.environ, {"FAKE_MEDIA": image["data_base64"]}):
+                    sessions.send(session_id, "Look at these", "send-0001", attachments=attachments)
+                turn = self.settled(session_id)["turns"][0]
+                stored = turn["attachments"]
+                self.assertEqual([item["name"] for item in stored], [local.name, "uploaded.pdf", "uploaded.png"])
+                self.assertEqual(Path(stored[0]["path"]), local.resolve())
+                self.assertEqual(Path(stored[1]["path"]).read_bytes(), content)
+                self.assertEqual(Path(stored[1]["path"]).parent, sessions._dir(session_id).resolve() / "attachments")
+                self.assertEqual(turn["message"], "Look at these")
+                self.assertNotIn(encoded, json.dumps(self.only_task_by_id(session_id)))
+                call = self.calls()[-1]
+                prompt = call["prompt"] if provider != "antigravity" else json.loads(call["stdin"])["message"]["content"]
+                self.assertTrue(prompt.endswith("\n\nLook at these"))
+                self.assertTrue(all(item["path"] in prompt for item in stored))
+                self.assertNotIn(encoded, prompt)
+                if provider == "claude":
+                    settings = json.loads(call["argv"][call["argv"].index("--settings") + 1])
+                    self.assertTrue(settings["permissions"]["allow"][0].endswith(r"/local\ \[x\]\*\ file.txt)"))
+                    events = sessions._dir(session_id) / "runs" / turn["dir"] / "events.jsonl"
+                    self.assertNotIn(image["data_base64"], events.read_text(encoding="utf-8"))
+                elif provider == "codex":
+                    self.assertEqual(call["argv"][call["argv"].index("--image") + 1], stored[2]["path"])
+                sessions.send(session_id, "Look at these", "send-0001", attachments=attachments)
+                self.assertEqual(len(sessions.detail(session_id)["turns"]), 1)
+
+    def test_queue_keeps_uploads_through_automatic_send(self) -> None:
+        session_id = self.new()
+        with mock.patch.dict(os.environ, {"FAKE_WAIT": "1"}):
+            sessions.send(session_id, "First", "send-0001")
+            attachments = [{"name": "image.png", "data_base64": "c2NyZWVuc2hvdA=="}]
+            waiting = sessions.queue(session_id, "Then look at this", "send-0002", attachments=attachments)["queued"]
+            self.assertEqual(sessions.queue(session_id, "Then look at this", "send-0002", attachments=attachments)["queued"], waiting)
+            self.assertNotIn(attachments[0]["data_base64"], json.dumps(waiting))
+            (self.home / ".fake-go").touch()
+            for _ in range(200):
+                detail = sessions.detail(session_id)
+                if detail["turn_count"] == 2 and detail["turns"][1]["finished"]:
+                    break
+                time.sleep(0.05)
+            self.assertIsNone(detail["queued"])
+            self.assertEqual(detail["turns"][1]["attachments"], waiting["attachments"])
+            self.assertIn(waiting["attachments"][0]["path"], self.calls()[-1]["prompt"])
+
+    def test_invalid_attachments_leave_no_turn_or_uploaded_file(self) -> None:
+        session_id = self.new()
+        examples = [{"name": "../bad.pdf", "data_base64": "eA=="}, {"name": "bad.pdf", "data_base64": "%bad"},
+                    {"name": "directory", "path": str(self.home)}, {"name": "missing", "path": str(self.home / "missing")},
+                    {"name": "large", "data_base64": "eHh4eHh4eHh4eA=="}]
+        for attachment in examples:
+            with self.subTest(attachment=attachment), mock.patch.object(sessions, "ATTACHMENT_BYTES", 8):
+                with self.assertRaises(sessions.SessionError):
+                    sessions.send(session_id, "Look at these", "send-0001",
+                                  attachments=[{"name": "valid.pdf", "data_base64": "eA=="}, attachment])
+        self.assertEqual(sessions.detail(session_id)["turns"], [])
+        self.assertFalse((sessions._dir(session_id) / "attachments").exists())
+
+    def test_uploads_cannot_follow_symlinks_or_overwrite_an_existing_attachment(self) -> None:
+        session_id = self.new()
+        directory = sessions._dir(session_id) / "attachments"
+        directory.symlink_to(self.home, target_is_directory=True)
+        upload = [{"name": "report.pdf", "data_base64": "eA=="}]
+        with self.assertRaises(sessions.SessionError):
+            sessions.send(session_id, "Look", "send-0001", attachments=upload)
+        self.assertFalse((self.home / "report.pdf").exists())
+        directory.unlink()
+        directory.mkdir()
+        original = directory / "report.pdf"
+        original.write_bytes(b"older attachment")
+        sessions.send(session_id, "Look", "send-0001", attachments=upload)
+        attached = self.settled(session_id)["turns"][0]["attachments"][0]
+        self.assertEqual(original.read_bytes(), b"older attachment")
+        self.assertEqual(Path(attached["path"]).read_bytes(), b"x")
+
     def test_command_guidance_matches_the_cli_and_mode_before_the_first_turn(self) -> None:
         check = "python -m unittest discover -s tests"
         self.write_projects(check=check, providers=("claude", "codex"))
@@ -1972,7 +2125,10 @@ class SessionChoiceTests(SessionTestCase):
         self.assertEqual(len(sessions._sessions()), 1)
 
     def test_options_list_each_clis_models_and_efforts(self) -> None:
-        agents = sessions.options()["agents"]
+        options = sessions.options()
+        agents = options["agents"]
+        self.assertEqual({provider: set(modes) for provider, modes in options["capabilities"].items()},
+                         {provider: set(options["modes"]) for provider in agents})
         self.assertEqual(agents["codex"]["models"], [
             {"id": "gpt-big", "name": "gpt-big", "efforts": ["low", "ultra"], "default_effort": None, "current": True},
             {"id": "gpt-small", "name": "gpt-small", "efforts": ["low", "medium"], "default_effort": None, "current": True}])
@@ -2298,16 +2454,32 @@ class ApprovalTests(SessionTestCase):
 class GeminiSessionTests(SessionTestCase):
     """ADR-0052: Gemini conversations through agy, against a fake agy that answers as agy 1.5.28 did in the 2026-12-10 probe."""
 
-    def test_the_menu_lists_each_gemini_model_once_with_its_efforts_and_no_claude_or_orchestrator(self) -> None:
+    def test_the_menu_lists_gemini_and_orchestrator_models_with_their_efforts(self) -> None:
         self.assertEqual(sessions.options()["agents"]["antigravity"]["models"],
                          [{"id": "gemini-4-neon", "name": "Gemini 4 Neon", "efforts": ["low", "medium", "high"], "default_effort": None, "current": True},
-                          {"id": "gemini-4-carbon", "name": "Gemini 4 Carbon", "efforts": ["medium"], "default_effort": None, "current": True}])
+                          {"id": "gemini-4-carbon", "name": "Gemini 4 Carbon", "efforts": ["medium"], "default_effort": None, "current": True},
+                          {"id": "gemini-pro-orchestrator", "name": "Orchestrator (Carbon)", "efforts": [], "default_effort": None, "current": True}])
         self.assertEqual(sessions._choice("demo", "antigravity", "gemini-4-neon-high", "low"), ("gemini-4-neon", "low"))
         with self.assertRaises(sessions.SessionError):
             sessions._choice("demo", "antigravity", "gemini-4-carbon", "high")  # Not one of the efforts agy lists for it.
         self.assertEqual(sessions._default_model("demo", "antigravity"), "gemini-4-neon")  # agy's own default may name an effort.
         (self.home / ".hearth/models.json").write_text(json.dumps({"antigravity": "gemini-4-carbon-high"}), encoding="utf-8")
         self.assertEqual(sessions._default_model("demo", "antigravity"), "gemini-4-carbon")
+
+    def test_orchestrator_turns_omit_effort_on_create_and_when_switching_models(self) -> None:
+        model = "gemini-pro-orchestrator"
+        for effort in (None, ""):
+            session_id = sessions.create("demo", "antigravity", "read", model, effort, f"request-orchestrator-{effort}")["id"]
+            sessions.send(session_id, "Say hello", "send-0001")
+            self.settled(session_id)
+        session_id = self.new("antigravity", "read", "gemini-4-neon")
+        sessions.send(session_id, "Switch models", "send-0001", model=model)
+        self.settled(session_id)
+        with self.assertRaisesRegex(sessions.SessionError, "does not offer effort"):
+            sessions.choose(session_id, model, "medium")
+        for call in self.calls():
+            self.assertEqual(call["argv"][call["argv"].index("--model") + 1], model)
+            self.assertNotIn("--effort", call["argv"])
 
     def test_the_codex_and_agy_catalogs_are_read_at_the_same_time(self) -> None:
         # Found by the desktop resume test: read one after the other, a fresh backend's first listing took twice as long, and
@@ -2362,10 +2534,9 @@ class GeminiSessionTests(SessionTestCase):
         self.settled(full_id)
 
         read, full = self.calls()
-        worktree = sessions.detail(read_id)["worktree"]
         self.assertEqual(read["argv"][read["argv"].index("--mode") + 1], "plan")
         self.assertEqual(json.loads(read["argv"][read["argv"].index("--settings") + 1]),
-                         {"permissions": {"deny": ["command(*)", f"write_file({worktree})"]}})
+                         {"permissions": {"deny": ["command(*)", "write_file(*)"]}})
         self.assertIn("--dangerously-skip-permissions", full["argv"])
         self.assertNotIn("--settings", full["argv"])
         self.assertIn("Full access: your own Gemini setup", sessions.detail(full_id)["commands"]["description"])
