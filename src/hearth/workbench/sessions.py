@@ -27,7 +27,8 @@ PROVIDERS = ("claude", "codex")  # Resume, stop, and restrictions checked in rea
 # Hearth checks effort itself: on 2026-11-06 Claude Code 2.1.283 dropped an unknown --effort with only a warning, and Codex 0.163.0
 # ran a level its catalog does not list for that model. Codex's list for a model it names comes from that catalog; this is its fallback.
 EFFORTS = {"claude": ("low", "medium", "high", "xhigh", "max"), "codex": ("low", "medium", "high", "xhigh", "max", "ultra")}
-CLAUDE_MODELS = ("fable", "opus", "sonnet", "haiku")  # The documented aliases: Claude Code has no command that lists models.
+# shortcut: Claude Code has no command that lists models, so its current versions are written here; update on a Claude release.
+CLAUDE_MODELS = {"claude-fable-5-2": "Fable 5.2", "claude-opus-5-5": "Opus 5.5", "claude-sonnet-5-5": "Sonnet 5.5", "claude-haiku-5-5": "Haiku 5.5"}
 MODEL_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/\[\]-]{0,79}")  # It follows a flag in the argv, so it never starts with a dash.
 CATALOG_SECONDS = 600  # The page polls the listing every few seconds; `codex debug models` takes about half a second.
 CATALOG_TIMEOUT = 5
@@ -100,8 +101,8 @@ def options() -> dict:
         allowed = [provider for provider in project.get("providers", []) if provider in PROVIDERS]
         found[name] = {"providers": allowed, "models": {provider: _default_model(name, provider) for provider in allowed}}
     return {"projects": found, "modes": list(MODES),
-            "agents": {"claude": {"models": [{"id": name, "name": name.capitalize(), "efforts": list(EFFORTS["claude"]), "default_effort": None,
-                                              "current": True} for name in CLAUDE_MODELS], "efforts": list(EFFORTS["claude"])},
+            "agents": {"claude": {"models": [{"id": model, "name": name, "efforts": list(EFFORTS["claude"]), "default_effort": None,
+                                              "current": True} for model, name in CLAUDE_MODELS.items()], "efforts": list(EFFORTS["claude"])},
                        "codex": {"models": _codex_models(), "efforts": list(EFFORTS["codex"])}}}
 
 

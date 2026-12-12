@@ -635,29 +635,28 @@ test("the model menu picks a model and effort by keyboard, they go with the mess
   await trigger.click();
   const menu = page.getByRole("menu", { name: "Model and effort" });
   await menu.waitFor();
-  // The current models, then More models naming the chosen one: the project's default is a pinned version, not an alias.
+  // Each Claude version by name, opened on the project's default, then More models with a field for any other name.
   const names = async () => menu.locator(".pick-item .pick-name").allTextContents();
-  assert.deepEqual(await names(), ["Fable", "Opus", "Sonnet", "Haiku", "More models"]);
-  assert.equal(await menu.locator("[data-drill] .pick-effort").textContent(), "Sonnet 5.5");
-  for (let step = 0; step < 4; step++) await page.keyboard.press("ArrowDown");  // From Fable to More models.
-  await page.keyboard.press("ArrowRight");  // Replaces the list with the older ones, behind a way back.
-  await menu.locator(".pick-back").waitFor();
-  assert.deepEqual(await names(), ["More models", "Sonnet 5.5"]);
+  assert.deepEqual(await names(), ["Fable 5.2", "Opus 5.5", "Sonnet 5.5", "Haiku 5.5", "More models"]);
   assert.equal(await menu.locator('.pick-item[aria-checked="true"] .pick-name').textContent(), "Sonnet 5.5");
+  await page.keyboard.press("ArrowDown");  // From Sonnet 5.5 to More models.
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("ArrowRight");  // Replaces the list, behind a way back.
+  await menu.locator(".pick-back").waitFor();
+  assert.equal(await menu.getByPlaceholder("Other model").isVisible(), true);
   await page.keyboard.press("ArrowLeft");  // Back to the current models, on the first.
   await menu.locator(".pick-back").waitFor({ state: "detached" });
   await page.keyboard.press("ArrowDown");
-  await page.keyboard.press("ArrowDown");
   await page.keyboard.press("ArrowRight");
-  await page.getByRole("menu", { name: "Sonnet effort" }).waitFor();
-  await page.keyboard.press("Escape");  // Closes the efforts only: the menu stays open on Sonnet.
-  await page.getByRole("menu", { name: "Sonnet effort" }).waitFor({ state: "hidden" });
+  await page.getByRole("menu", { name: "Opus 5.5 effort" }).waitFor();
+  await page.keyboard.press("Escape");  // Closes the efforts only: the menu stays open on Opus 5.5.
+  await page.getByRole("menu", { name: "Opus 5.5 effort" }).waitFor({ state: "hidden" });
   assert.equal(await menu.isVisible(), true);
   await page.keyboard.press("ArrowRight");
   await page.keyboard.press("ArrowDown");  // From Medium, the effort in use, to High.
   await page.keyboard.press("Enter");
   await menu.waitFor({ state: "hidden" });
-  assert.equal(await trigger.getAttribute("aria-label"), "Claude Code Sonnet, high effort");
+  assert.equal(await trigger.getAttribute("aria-label"), "Claude Code Opus 5.5, high effort");
 
   await page.locator("#convo-message").fill("Use the choice");
   await page.getByRole("button", { name: "Send to Claude Code" }).click();
@@ -669,7 +668,7 @@ test("the model menu picks a model and effort by keyboard, they go with the mess
   assert.equal(await page.locator("#convo-stop").isVisible(), true, "Escape closed the menu and left the reply running");
   await page.locator("#convo-stop").waitFor({ state: "hidden", timeout: 20_000 });
   const launch = readFileSync(join(home.dir, "home/launches.log"), "utf8");
-  assert.match(launch, /--model sonnet\b/);
+  assert.match(launch, /--model claude-opus-5-5\b/);
   assert.match(launch, /--effort high\b/);
   assert.equal(await page.locator(".convo-turn .turn-meta .badge").first().textContent(), "done");
 });
@@ -745,7 +744,7 @@ test("a new conversation is the message box: its choices sit on it, and the firs
   await menu.getByRole("menuitem", { name: /Claude/ }).click();
   await menu.locator(".pick-back").waitFor();
   await menu.getByRole("menuitemradio", { name: /Haiku/ }).click();
-  assert.equal(await page.locator("#convo-pick").getAttribute("aria-label"), "Claude Code Haiku, medium effort");
+  assert.equal(await page.locator("#convo-pick").getAttribute("aria-label"), "Claude Code Haiku 5.5, medium effort");
 
   const before = (await page.evaluate(() => window.location.hash));
   await page.locator("#convo-message").fill("Read the README");
@@ -755,10 +754,10 @@ test("a new conversation is the message box: its choices sit on it, and the firs
   await page.locator("#convo-stop").waitFor({ state: "hidden", timeout: 20_000 });
   assert.equal(await page.locator("#convo-mode").textContent(), "Read only");  // Fixed now, and a label again.
   assert.equal(await page.locator("#convo-access-pick").isHidden(), true);
-  assert.match(readFileSync(join(home.dir, "home/launches.log"), "utf8"), /--model haiku\b/);
+  assert.match(readFileSync(join(home.dir, "home/launches.log"), "utf8"), /--model claude-haiku-5-5\b/);
   assert.equal(await page.locator("#convo-message").inputValue(), "");
   const records = JSON.parse(execFileSync(python, ["-c", "import json; from hearth.workbench import sessions; print(json.dumps(sessions.listing()['sessions']))"],
     { env: { PATH: "/usr/bin:/bin", HOME: join(home.dir, "home"), HEARTH_HOME: join(home.dir, "hearth"), PYTHONPATH: join(repo, "src") } }).toString());
   assert.equal(records.length, 2, "one conversation made, however many requests it took");
-  assert.deepEqual([records[0].mode, records[0].model, records[0].turn_count], ["read", "haiku", 1]);
+  assert.deepEqual([records[0].mode, records[0].model, records[0].turn_count], ["read", "claude-haiku-5-5", 1]);
 });

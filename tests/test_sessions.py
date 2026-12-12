@@ -1922,8 +1922,9 @@ class SessionChoiceTests(SessionTestCase):
         self.assertEqual(agents["codex"]["models"], [
             {"id": "gpt-big", "name": "gpt-big", "efforts": ["low", "ultra"], "default_effort": None, "current": True},
             {"id": "gpt-small", "name": "gpt-small", "efforts": ["low", "medium"], "default_effort": None, "current": True}])
-        self.assertEqual(agents["claude"]["models"], [{"id": alias, "name": alias.capitalize(), "efforts": ["low", "medium", "high", "xhigh", "max"],
-                                                       "default_effort": None, "current": True} for alias in ("fable", "opus", "sonnet", "haiku")])
+        self.assertEqual([(row["id"], row["name"]) for row in agents["claude"]["models"]],
+                         [("claude-fable-5-2", "Fable 5.2"), ("claude-opus-5-5", "Opus 5.5"), ("claude-sonnet-5-5", "Sonnet 5.5"), ("claude-haiku-5-5", "Haiku 5.5")])
+        self.assertTrue(all(row["efforts"] == ["low", "medium", "high", "xhigh", "max"] and row["current"] for row in agents["claude"]["models"]))
         self.assertEqual(agents["claude"]["efforts"], ["low", "medium", "high", "xhigh", "max"])
 
     def test_the_codex_catalog_names_ranks_and_marks_older_models(self) -> None:

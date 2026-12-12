@@ -183,7 +183,7 @@
   }
 
   function modelName(id, model) {
-    // Claude's aliases and full names read as words ("opus" as Opus, "claude-sonnet-5-5" as Sonnet 5.5); anything else as typed.
+    // The catalog's name; else Claude's aliases and full names read as words ("opus" as Opus, "claude-sonnet-5-5" as Sonnet 5.5).
     if (!model) return "Default";
     const named = catalog(id).find((row) => row.id === model)?.name;
     if (named) return named;
@@ -342,7 +342,8 @@
     }
     menu.replaceChildren(...parts);
     // By keyboard the list opens on its first choice; otherwise on what is chosen, so a glance shows it.
-    const first = menu.querySelector(".pick-item:not([data-back])");
+    // More models may hold only the field to type a name: then the way back, so the keys still work.
+    const first = menu.querySelector(".pick-item:not([data-back])") || menu.querySelector(".pick-item");
     (keyboard ? first : menu.querySelector('.pick-item[aria-checked="true"]') || first)?.focus();
   }
 
