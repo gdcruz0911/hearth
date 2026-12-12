@@ -64,15 +64,11 @@ prototypes/
 !/README.md
 !/AGENTS.md
 !/CLAUDE.md
-!/ARCHITECTURE.md
-!/CODING_REQUIREMENTS.md
-!/CONTEXT.md
 !/docs/commands.md
+!/docs/design.md
 !/docs/providers.md
 !/docs/release.md
 !/docs/agents/review.md
-!/docs/standards/*.md
-!/docs/archive/decisions/*.md
 !tests/fixtures/public/*.md
 
 # Private question sets and relationship labels (knowledge track) stay on this Mac.

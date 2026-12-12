@@ -103,7 +103,7 @@ class _WebResponse:
 
 
 # Its stylesheet is inline because ADR-0037 keeps every static file behind the cookie this page is shown without; the
-# policy allows exactly this style by its hash. Colors are the dashboard's tokens (docs/standards/design.md, UI-2).
+# policy allows exactly this style by its hash. Colors are the dashboard's tokens (docs/design.md).
 _RELAUNCH_STYLE = (b":root{--bg:#17191d;--text:#ebecef;--muted:#969da9;--ember:#f2a26e;color-scheme:dark}"
                    b"@media (prefers-color-scheme:light){:root{--bg:#f7f8fa;--text:#222b3c;--muted:#677184;--ember:#a8481c;color-scheme:light}}"
                    b"body{margin:0;padding:24px 32px;background:var(--bg);color:var(--muted);font:14px/1.5 system-ui,-apple-system,sans-serif}"
