@@ -63,6 +63,16 @@
     read: ["Read only", "Reads and answers; changes no file"],
   };
 
+  // What an agent may do in a mode, in plain words: the backend's own wording when it sends one, else Hearth's.
+  const GUARDED = { claude: "Asks before commands", codex: "Sandbox; Hearth checks", antigravity: "Edits files; Hearth checks" };
+  function capability(id, mode) {
+    return state.options?.capabilities?.[id]?.[mode] || (mode === "read" ? "Reads only" : mode === "edit" ? GUARDED[id] || ACCESS.edit[0] : "Full access");
+  }
+
+  function capabilityBadge(id, mode) {
+    $("convo-capability").replaceChildren(...(id ? [icon("shield"), el("span", "", capability(id, mode))] : []));
+  }
+
   function provider() {
     return state.detail ? state.detail.provider : freshShown() ? state.fresh.provider : null;
   }
@@ -107,10 +117,11 @@
     $("convo-title").textContent = "New conversation";
     $("convo-badge").replaceChildren();
     $("convo-project-pick").replaceChildren(icon("folder"), el("span", "", fresh.project || "No project"), icon("chevron"));
-    $("convo-access-pick").replaceChildren(icon("shield"), el("span", "", ACCESS[fresh.mode][0]), icon("chevron"));
+    $("convo-access-pick").replaceChildren(icon("shield"), el("span", "", fresh.provider ? capability(fresh.provider, fresh.mode) : ACCESS[fresh.mode][0]), icon("chevron"));
+    capabilityBadge(fresh.provider, fresh.mode);
     const problem = !state.options ? ""
-      : !names.length ? "No projects yet. Next: add one to ~/.hearth/projects.json."
-      : !allowed.length ? `${fresh.project} allows no agent. Next: add claude, codex, or antigravity to its providers in ~/.hearth/projects.json.` : "";
+      : !names.length ? "No projects yet. Next: add one in Project settings."
+      : !allowed.length ? `${fresh.project} allows no agent. Next: choose one in Project settings.` : "";
     const error = $("convo-send-error");
     if (problem) Object.assign(error, { hidden: false, textContent: problem });
     else if (fresh.problem && error.textContent === fresh.problem) error.hidden = true;
@@ -174,13 +185,15 @@
   function levelsFor(id, model) {
     const info = ((state.options || {}).agents || {})[id] || {};
     const row = (info.models || []).find((item) => item.id === model);
+    if (Array.isArray(row?.efforts) && !row.efforts.length) return [];  // A model that takes no effort, such as agy's Orchestrators.
     return (row && row.efforts && row.efforts.length ? row.efforts : info.efforts) || [state.choice.effort];
   }
 
   function effortFor(id, model) {
-    // The effort a model would run at: the one chosen now when it takes it, else medium, else its first.
+    // The effort a model would run at: the one chosen now when it takes it, else medium, else its first. A model with none keeps
+    // what is chosen, so the backend's own default applies.
     const levels = levelsFor(id, model);
-    return levels.includes(state.choice.effort) ? state.choice.effort : levels.includes("medium") ? "medium" : levels[0];
+    return !levels.length || levels.includes(state.choice.effort) ? state.choice.effort : levels.includes("medium") ? "medium" : levels[0];
   }
 
   function modelName(id, model) {
@@ -207,8 +220,9 @@
     $("convo-pick").hidden = !id;
     if (!id) return;
     const { model, effort } = state.choice;
-    $("convo-pick").replaceChildren(logo(id), el("span", "", modelName(id, model)), el("span", "pick-effort", effortName(effort)), icon("chevron"));
-    $("convo-pick").setAttribute("aria-label", `${agent(id)} ${modelName(id, model)}, ${effort} effort`);
+    const levels = levelsFor(id, model).length;
+    $("convo-pick").replaceChildren(logo(id), el("span", "", modelName(id, model)), ...(levels ? [el("span", "pick-effort", effortName(effort))] : []), icon("chevron"));
+    $("convo-pick").setAttribute("aria-label", `${agent(id)} ${modelName(id, model)}${levels ? `, ${effort} effort` : ""}`);
   }
 
   function menuItem(className, checked, ...parts) {
@@ -245,11 +259,18 @@
     const levels = levelsFor(id, model);
     // A model starts at the effort chosen for it, else at the CLI's own default for it, else at what is chosen now.
     const runs = current ? state.choice.effort : levels.includes(row?.default_effort) ? row.default_effort : effortFor(id, model);
-    const item = menuItem("pick-item", current, el("span", "pick-name", modelName(id, model)), icon(current ? "check" : "chevron"));
-    item.lastElementChild.classList.add("pick-end", current ? "check" : "more");
-    item.setAttribute("aria-haspopup", "menu");
+    const item = menuItem("pick-item", current, el("span", "pick-name", modelName(id, model)), icon(current || !levels.length ? "check" : "chevron"));
+    item.lastElementChild.classList.add("pick-end", current || !levels.length ? "check" : "more");
     item.addEventListener("click", () => choose(id, model, runs));
     const li = option(item);
+    if (!levels.length) {
+      li.addEventListener("pointermove", () => {
+        li.closest(".pick-menu").querySelectorAll(".pick-row.open").forEach((open) => open.classList.remove("open"));
+        item.focus({ preventScroll: true });
+      });
+      return li;
+    }
+    item.setAttribute("aria-haspopup", "menu");
     // The pointer and the keyboard share one place, as in a native menu: moving onto a row focuses it and closes the
     // submenu the arrows opened on another row, so only one row is ever highlighted. Moving, not entering: a list swapped in
     // under a resting pointer takes nothing from the keyboard.
@@ -563,7 +584,8 @@
       field("Effort", session.effort), field("May", session.mode === "full" ? "full access: any command, without asking" : session.mode === "edit" ? `edit, guarded: ${{ claude: "Claude asks before a command", codex: "Codex stays in its sandbox", antigravity: "Gemini edits files and runs no command" }[session.provider] || "guarded"}` : "read only"),
       field("Agent session kept", session.resumable ? "yes, the next message resumes it" : "not yet"), field("Work folder", session.worktree));
     $("convo-meta").lastElementChild.lastElementChild.classList.add("path");
-    $("convo-mode").replaceChildren(icon("shield"), el("span", "", session.mode === "full" ? "Full access" : session.mode === "edit" ? "Guarded" : "Read only"));
+    $("convo-mode").replaceChildren(icon("shield"), el("span", "", capability(session.provider, session.mode)));
+    capabilityBadge(session.provider, session.mode);
     if (state.choiceFor !== session.id) {
       // Filled when a conversation opens and after a send, never on a poll: a choice being made is not overwritten.
       state.choiceFor = session.id;
@@ -1157,6 +1179,69 @@
       button.textContent = "Stop";
     }
   }
+
+  // ---------- project settings: a drawer over projects.json ----------
+  // Lists the projects with their folders; picking one fills the form below, New project empties it. Saving or removing refreshes
+  // the listing at once, so the message box's project and agent choices follow without a reload. Removing never touches the folder.
+
+  function renderProjects() {
+    const row = (name, project) => {
+      const button = el("button", `project-row${name ? "" : " new"}`);
+      button.type = "button";
+      if (name === state.editing) button.setAttribute("aria-current", "true");
+      button.append(icon(name ? "folder" : "plus"), el("span", "", name || "New project"), ...(name ? [el("small", "", project.path)] : []));
+      button.addEventListener("click", () => editProject(name));
+      const li = el("li");
+      li.append(button);
+      return li;
+    };
+    $("project-rows").replaceChildren(...Object.entries(state.projects || {}).map(([name, project]) => row(name, project)), row(null));
+  }
+
+  function editProject(name) {
+    state.editing = name;
+    const project = (name && state.projects[name]) || {};
+    Object.assign($("project-name"), { value: name || "", readOnly: Boolean(name) });
+    $("project-path").value = project.path || "";
+    $("project-check").value = project.check || "";
+    for (const box of $("project-form").querySelectorAll("[name=providers]")) box.checked = (project.providers || []).includes(box.value);
+    $("project-remove").hidden = !name;
+    $("project-error").hidden = true;
+    renderProjects();
+    $(name ? "project-path" : "project-name").focus();
+  }
+
+  async function changeProjects(path, body, then) {
+    try {
+      state.projects = (await api(path, body)).projects;
+      editProject(state.projects[then] ? then : null);
+      tick();
+    } catch (failure) {
+      Object.assign($("project-error"), { hidden: false, textContent: failure.message });
+    }
+  }
+
+  async function openProjects() {
+    $("projects-drawer").showModal();
+    try {
+      state.projects = (await api("projects")).projects;
+      // Opens on the project shown, else the first, else an empty form.
+      const shownProject = state.detail?.project || (freshShown() ? state.fresh.project : null);
+      editProject(state.projects[shownProject] ? shownProject : Object.keys(state.projects)[0] || null);
+    } catch (failure) {
+      Object.assign($("project-error"), { hidden: false, textContent: failure.message });
+    }
+  }
+
+  $("projects-open").addEventListener("click", openProjects);
+  $("projects-close").addEventListener("click", () => $("projects-drawer").close());
+  $("project-form").addEventListener("submit", (event) => {
+    event.preventDefault();
+    const name = $("project-name").value.trim();
+    changeProjects("projects", { name, path: $("project-path").value, check: $("project-check").value,
+      providers: [...$("project-form").querySelectorAll("[name=providers]:checked")].map((box) => box.value) }, name);
+  });
+  $("project-remove").addEventListener("click", () => changeProjects(`projects/${encodeURIComponent(state.editing)}/delete`, {}, null));
 
   // ---------- refresh ----------
 
