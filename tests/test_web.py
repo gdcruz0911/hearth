@@ -30,6 +30,7 @@ from hearth.service import HearthService
 from hearth.store import SQLiteStore
 from hearth import web
 from hearth.web import HearthWebApplication, HearthWebServer
+from hearth.workbench import projects
 
 
 HOST = "127.0.0.1:8765"
@@ -564,6 +565,74 @@ class SessionEndpointTests(unittest.TestCase):
                                  ("stop", "s", "01-session-claude"), ("draft", "s", "Hi", 5), ("changes", "s"), ("open", "s"),
                                  ("send", "s", "Hi", "send-0002", 5, "opus", "max"), ("choose", "s", "opus", "high"),
                                  ("queue", "s", "Next", "send-0003", "opus", "low"), ("unqueue", "s")])
+
+
+class ProjectEndpointTests(unittest.TestCase):
+    """The settings drawer's projects API: behind the session, token, and Origin checks, with refusals that say what to do."""
+
+    def setUp(self) -> None:
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.service = HearthService(self.root / "hearth.sqlite")
+        self.addCleanup(self.service.close)
+        patcher = mock.patch.dict(os.environ, {"HEARTH_HOME": str(self.root / "hearth")})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        (self.root / "notes").mkdir()
+
+    def test_lists_saves_and_removes_a_non_git_folder_and_refuses_other_origins(self) -> None:
+        app = HearthWebApplication(self.service, "token", workbench_projects=projects)
+        ask = signed_in(app)
+        project = json.dumps({"name": "notes", "path": str(self.root / "notes"), "providers": ["claude"], "check": ""}).encode()
+
+        empty = ask("GET", "/api/projects")
+        saved = ask("POST", "/api/projects", project)
+        listed = ask("GET", "/api/projects")
+        refused = ask("POST", "/api/projects", b'{"name": "Bad Name", "path": "/", "providers": ["claude"]}')
+        elsewhere = app.respond("DELETE", "/api/projects/notes", b"", {**ask.headers, "Origin": "http://example.test"})
+        post_elsewhere = app.respond("POST", "/api/projects", project, {**ask.headers, "Origin": "http://example.test"})
+        removed = ask("DELETE", "/api/projects/notes")
+        missing = ask("DELETE", "/api/projects/notes")
+
+        self.assertEqual([empty.status, saved.status, listed.status, refused.status], [200, 200, 200, 400])
+        self.assertEqual([elsewhere.status, post_elsewhere.status, removed.status, missing.status], [403, 403, 200, 400])
+        self.assertEqual(json.loads(empty.body), {"projects": {}})
+        self.assertEqual(json.loads(listed.body)["projects"]["notes"],
+                         {"path": str((self.root / "notes").resolve()), "providers": ["claude"], "is_git": False})
+        self.assertIn("Next:", json.loads(refused.body)["error"])
+        self.assertEqual(json.loads(removed.body), {"projects": {}})
+        self.assertTrue((self.root / "notes").is_dir(), "removing a project never deletes its folder")
+
+    def test_the_page_removes_with_post_and_a_real_server_accepts_delete(self) -> None:
+        server = HearthWebServer(self.service, port=0, browser_opener=lambda url: True, workbench_projects=projects)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.close)
+        parsed = urlsplit(server.url)
+        host = f"{parsed.hostname}:{parsed.port}"
+
+        def request(method: str, path: str, body: bytes = b"", headers: dict | None = None) -> http.client.HTTPResponse:
+            connection = http.client.HTTPConnection(parsed.hostname, parsed.port, timeout=3)
+            self.addCleanup(connection.close)
+            connection.request(method, path, body, {"Host": host, **(headers or {})})
+            return connection.getresponse()
+
+        launched = request("GET", parsed.path)
+        session = {"Cookie": launched.getheader("Set-Cookie").split(";")[0], "Origin": f"http://{host}",
+                   "X-Hearth-Session": launched.getheader("Location").split("#session=")[1], "Content-Type": "application/json"}
+        for name in ("one", "two"):
+            body = json.dumps({"name": name, "path": str(self.root / "notes"), "providers": ["codex"]}).encode()
+            self.assertEqual(request("POST", "/api/projects", body, session).status, 200)
+
+        self.assertEqual(request("POST", "/api/projects/one/delete", b"{}", session).status, 200)
+        deleted = request("DELETE", "/api/projects/two", b"", session)
+
+        self.assertEqual(deleted.status, 200)
+        self.assertEqual(json.loads(deleted.read()), {"projects": {}})
+
+    def test_without_the_workbench_the_projects_api_is_not_offered(self) -> None:
+        ask = signed_in(HearthWebApplication(self.service, "token"))
+        self.assertEqual(ask("GET", "/api/projects").status, 404)
 
 
 class SlowCleanupIndex(BlockingRelationshipIndex):
