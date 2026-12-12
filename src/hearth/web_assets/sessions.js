@@ -3,7 +3,8 @@
 (() => {
   const { el, shown, badge, safeLink, api } = window.Hearth;
   const $ = (id) => document.getElementById(id);
-  const AGENTS = { claude: "Claude Code", codex: "Codex" };
+  const AGENTS = { claude: "Claude Code", codex: "Codex", antigravity: "Gemini" };
+  const METERED = ["claude", "codex"];  // The agents whose usage limits Hearth can read; agy reports none.
   const state = { visible: false, selected: null, options: null, sessions: [], detail: null, turns: new Map(), sending: null, timer: 0, said: "",
                   drafts: new Map(), saving: new Set(), seq: 0, places: new Map(), place: null, changesKey: "", fresh: null, askKey: "",
                   choice: { model: "", effort: "medium" } };
@@ -58,7 +59,7 @@
 
   const ACCESS = {
     full: ["Full access", "Runs any command, without asking"],
-    edit: ["Guarded", "Claude asks before a command; Codex stays in its sandbox"],
+    edit: ["Guarded", "Claude asks before a command; Codex stays in its sandbox; Gemini runs no command"],
     read: ["Read only", "Reads and answers; changes no file"],
   };
 
@@ -109,7 +110,7 @@
     $("convo-access-pick").replaceChildren(icon("shield"), el("span", "", ACCESS[fresh.mode][0]), icon("chevron"));
     const problem = !state.options ? ""
       : !names.length ? "No projects yet. Next: add one to ~/.hearth/projects.json."
-      : !allowed.length ? `${fresh.project} allows neither Claude Code nor Codex. Next: add one to its providers in ~/.hearth/projects.json.` : "";
+      : !allowed.length ? `${fresh.project} allows no agent. Next: add claude, codex, or antigravity to its providers in ~/.hearth/projects.json.` : "";
     const error = $("convo-send-error");
     if (problem) Object.assign(error, { hidden: false, textContent: problem });
     else if (fresh.problem && error.textContent === fresh.problem) error.hidden = true;
@@ -228,7 +229,7 @@
 
   // The model menu shows one list at a time, and each list replaces the last: the agents (a new conversation only), one
   // agent's current models, or its older ones under More models. A model's efforts open beside it on hover or Right.
-  const PANEL_NAMES = { claude: "Claude", codex: "GPT" };
+  const PANEL_NAMES = { claude: "Claude", codex: "GPT", antigravity: "Gemini" };
   let panel = { id: null, more: false };
 
   const catalog = (id) => (((state.options || {}).agents || {})[id] || {}).models || [];
@@ -534,7 +535,7 @@
     // Shown only: nothing here, or in the backend's send, stops a message at any level.
     const level = 90;
     const reached = (provider, value) => provider === state.detail?.provider && typeof value === "number" && value >= level;
-    $("convo-usage").replaceChildren(...Object.keys(AGENTS).flatMap((provider) => {
+    $("convo-usage").replaceChildren(...METERED.flatMap((provider) => {
       const row = (state.usage || []).find((item) => item.provider === provider) || {};
       return [el("span", "usage-agent", agent(provider)),
               usageWindow("5-hour", row.five_hour, reached(provider, row.five_hour)), usageWindow("week", row.week, reached(provider, row.week))];
@@ -559,7 +560,7 @@
       return row;
     };
     $("convo-meta").replaceChildren(field("Agent", agent(session.provider)), field("Model asked for", session.model || "the CLI's default"),
-      field("Effort", session.effort), field("May", session.mode === "full" ? "full access: any command, without asking" : session.mode === "edit" ? "edit, guarded: Claude asks before a command, Codex stays in its sandbox" : "read only"),
+      field("Effort", session.effort), field("May", session.mode === "full" ? "full access: any command, without asking" : session.mode === "edit" ? `edit, guarded: ${{ claude: "Claude asks before a command", codex: "Codex stays in its sandbox", antigravity: "Gemini edits files and runs no command" }[session.provider] || "guarded"}` : "read only"),
       field("Agent session kept", session.resumable ? "yes, the next message resumes it" : "not yet"), field("Work folder", session.worktree));
     $("convo-meta").lastElementChild.lastElementChild.classList.add("path");
     $("convo-mode").replaceChildren(icon("shield"), el("span", "", session.mode === "full" ? "Full access" : session.mode === "edit" ? "Guarded" : "Read only"));
@@ -697,7 +698,7 @@
     } else {
       const line = el("p", "turn-meta");
       const took = window.Hearth.span(turn.started, turn.finished);
-      line.append(badge(turn.outcome), ...(took ? [el("span", "", took)] : []), el("span", "", `asked for ${turn.model || "the CLI's default"} · reported ${shown(turn.model_used)}`));
+      line.append(badge(turn.outcome), ...(took ? [el("span", "", took)] : []), el("span", "", `asked for ${turn.model || "the CLI's default"} · ${turn.model_used ? `reported ${shown(turn.model_used)}` : "the CLI named no model"}`));
       if (turn.sandbox_used) line.append(el("span", "", `sandbox ${turn.sandbox_used}`));
       parts.push(line);
       if ((turn.warnings || []).some((warning) => warning.includes("unrecognized_model"))) {
@@ -793,6 +794,7 @@
         view.items.append(view.draft);
       }
       view.draft.textContent += item.text;
+      if (item.end) add(view, { kind: "message", text: view.draft.textContent });  // agy's reply is whole only in its pieces.
     } else if (item.kind === "message") {
       if (view.draft) view.draft.remove();
       view.draft = null;

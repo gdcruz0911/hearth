@@ -4,7 +4,7 @@
 (() => {
   const { el, shown, reason, command, ago } = window.Hearth;
   const $ = (id) => document.getElementById(id);
-  const AGENTS = { claude: "Claude Code", codex: "Codex" };
+  const AGENTS = { claude: "Claude Code", codex: "Codex", antigravity: "Gemini" };
   const agent = (provider) => AGENTS[provider] || shown(provider);
   const state = { sessions: [], tasks: [], folded: new Set(), view: null };
   const NEEDS_SESSION = { failed: "The last reply failed", interrupted: "The last reply was interrupted" };

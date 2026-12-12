@@ -460,6 +460,8 @@ pre.turn-text { font-family: var(--mono); font-size: 12px; background: var(--sof
    on its theme's sidebar and hover backgrounds, since the mark alone names the agent there. */
 .logo-claude { color: #d97757; }
 :root.light .logo-claude { color: #c15f3c; }
+.logo-antigravity { color: #6b9cf7; }
+:root.light .logo-antigravity { color: #1a6ae0; }
 /* The menus under the message box: each opens above its trigger, and a model's efforts open to its left. A new conversation
    also shows its project and access as menus; once it has a turn, the access is a label and only the model changes. */
 .pick-trigger, .chip-pick { display: flex; align-items: center; gap: 6px; min-width: 0; min-height: 28px; padding: 4px 8px;

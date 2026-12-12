@@ -761,3 +761,73 @@ test("a new conversation is the message box: its choices sit on it, and the firs
   assert.equal(records.length, 2, "one conversation made, however many requests it took");
   assert.deepEqual([records[0].mode, records[0].model, records[0].turn_count], ["read", "claude-haiku-5-5", 1]);
 });
+
+// ADR-0052: a Gemini conversation, started from the message box, streams its reply, stops, and resumes agy's conversation.
+test("a Gemini conversation streams its reply, can be stopped, and the next message resumes it", async (t) => {
+  const home = scratch();
+  conversation(home);
+  const projects = join(home.dir, "hearth/projects.json");
+  const listed = JSON.parse(readFileSync(projects, "utf8"));
+  listed.demo.providers = ["claude", "antigravity"];
+  writeFileSync(projects, JSON.stringify(listed));
+  // The only agy the app can find: it lists two efforts of one model, and answers as agy 1.5.28 does. Its second turn hangs.
+  const bin = join(home.dir, "home/.local/bin");
+  mkdirSync(bin, { recursive: true });
+  const step = (state: string, text: string) => JSON.stringify({ event: "step_update", step_update: { conversation_id: "agy-1", step_index: 1, state,
+    step_type: "agent_response", text_delta: text } });
+  writeFileSync(join(bin, "agy"), `#!/bin/sh
+if [ "$1" = models ]; then printf 'gemini-4-neon-medium\\tGemini 4 Neon (Medium)\\ngemini-4-neon-high\\tGemini 4 Neon (High)\\n'; exit 0; fi
+echo "launch $*" >> "$HOME/launches.log"
+cat > /dev/null
+echo '{"event": "init", "conversation_id": "agy-1"}'
+echo '${step("ACTIVE", "Hello **there**")}'
+[ "$(wc -l < "$HOME/launches.log")" -eq 2 ] && exec sleep 60
+sleep 3
+echo '${step("DONE", " from Gemini\\n")}'
+echo '{"event": "result", "result": {"conversation_id": "agy-1", "status": "SUCCESS", "response": "Hello **there** from Gemini\\n"}}'
+`);
+  chmodSync(join(bin, "agy"), 0o755);
+  const { app } = await openApp(t, home, realBackend(home.dir), { env: { PATH: "/usr/bin:/bin" } });
+  const page = await windowShowing(app, "Live ·");
+  await page.evaluate(() => void (window.location.hash = "#/sessions/new"));
+
+  await page.locator("#convo-project-pick").filter({ hasText: "demo" }).waitFor();
+  await page.locator("#convo-access-pick").click();
+  await page.getByRole("menuitemradio", { name: /Guarded/ }).click();
+  await page.locator("#convo-pick").click();
+  const menu = page.getByRole("menu", { name: "Model and effort" });
+  assert.deepEqual(await menu.locator(".pick-item .pick-name").allTextContents(), ["Claude", "Gemini"]);
+  assert.equal(await menu.getByRole("menuitem", { name: /Gemini/ }).locator(".logo-antigravity").count(), 1);
+  await menu.getByRole("menuitem", { name: /Gemini/ }).click();
+  await menu.locator(".pick-back").waitFor();
+  // agy lists each effort as its own model; the menu shows the model once, named as agy names it.
+  assert.deepEqual(await menu.locator(".pick-item:not([data-back]):not([data-drill]) > .pick-name").allTextContents(), ["Gemini 4 Neon"]);
+  await menu.getByRole("menuitemradio", { name: /Gemini 4 Neon/ }).click();
+  assert.equal(await page.locator("#convo-pick").getAttribute("aria-label"), "Gemini Gemini 4 Neon, medium effort");
+
+  await page.locator("#convo-message").fill("Say hello");
+  await page.getByRole("button", { name: "Send to Gemini" }).click();
+  // The first piece shows while the reply runs, and the whole reply is rendered once agy says the step is done.
+  await page.locator("#convo-log .reply-text.draft", { hasText: "Hello **there**" }).waitFor({ timeout: 20_000 });
+  await page.locator("#convo-log .reply-text.md strong", { hasText: "there" }).waitFor({ timeout: 20_000 });
+  await page.locator("#convo-stop").waitFor({ state: "hidden", timeout: 20_000 });
+  assert.equal(await page.locator("#convo-log .reply-text.draft").count(), 0);
+  await page.locator(".convo-turn .turn-meta", { hasText: "asked for gemini-4-neon · the CLI named no model" }).waitFor();  // agy names none.
+
+  await page.locator("#convo-message").fill("Wait");
+  await page.getByRole("button", { name: "Send to Gemini" }).click();
+  await page.locator("#convo-log .reply-text.draft", { hasText: "Hello **there**" }).waitFor({ timeout: 20_000 });
+  await page.locator("#convo-stop").click();
+  await page.getByText("You stopped this reply.", { exact: false }).waitFor({ timeout: 20_000 });
+
+  await page.locator("#convo-message").fill("Again");
+  await page.getByRole("button", { name: "Send to Gemini" }).click();
+  await page.locator("#convo-log .reply-text.md strong").nth(1).waitFor({ timeout: 20_000 });
+  await page.locator("#convo-stop").waitFor({ state: "hidden", timeout: 20_000 });
+  const launches = readFileSync(join(home.dir, "home/launches.log"), "utf8").trim().split("\n");
+  assert.equal(launches.length, 3);
+  assert.match(launches[0], /--model gemini-4-neon --effort medium .*--mode accept-edits/);
+  assert.doesNotMatch(launches[0], /--conversation/);
+  assert.match(launches[1], /^launch --conversation agy-1 /);
+  assert.match(launches[2], /^launch --conversation agy-1 /);
+});
