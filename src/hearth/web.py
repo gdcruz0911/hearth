@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import fcntl
 import hashlib
 import hmac
@@ -40,6 +41,7 @@ from .service import HearthService
 
 _ASSET_DIRECTORY = Path(__file__).with_name("web_assets")
 _MAX_REQUEST_BODY_BYTES = 64 * 1024
+_MAX_ATTACHMENT_BODY_BYTES = 36 * 1024 * 1024  # Covers 25 MiB base64 attachments + JSON envelope on send/queue only.
 _PREVIEW_LIFETIME_SECONDS = 5 * 60
 _TASK_PREVIEW_LIFETIME_SECONDS = 2 * 60  # ADR-0037; the knowledge previews above keep their own.
 _TASK_ACTIONS = frozenset({"cancel", "answer", "approve-tests"})  # ADR-0037's first actions; publishing stays terminal-only.
@@ -101,8 +103,19 @@ class _WebResponse:
     headers: tuple[tuple[str, str], ...] = ()
 
 
-_RELAUNCH_PAGE = (b"<!doctype html><meta charset=utf-8><title>Hearth</title>"
+# Its stylesheet is inline because ADR-0037 keeps every static file behind the cookie this page is shown without; the
+# policy allows exactly this style by its hash. Colors are the dashboard's tokens (docs/design.md).
+_RELAUNCH_STYLE = (b":root{--bg:#17191d;--text:#ebecef;--muted:#969da9;--ember:#f2a26e;color-scheme:dark}"
+                   b"@media (prefers-color-scheme:light){:root{--bg:#f7f8fa;--text:#222b3c;--muted:#677184;--ember:#a8481c;color-scheme:light}}"
+                   b"body{margin:0;padding:24px 32px;background:var(--bg);color:var(--muted);font:14px/1.5 system-ui,-apple-system,sans-serif}"
+                   b"h1{display:flex;align-items:center;gap:8px;margin:0 0 14px;color:var(--text);font-size:19px;font-weight:600}"
+                   b"h1::before{content:'';width:9px;height:9px;border-radius:50%;background:var(--ember)}")
+_RELAUNCH_PAGE = (b"<!doctype html><meta charset=utf-8><title>Hearth</title><style>" + _RELAUNCH_STYLE + b"</style><h1>Hearth</h1>"
                   b"<p>This dashboard needs a fresh launch. Quit and reopen the Hearth app, or run <code>hearth web</code> in your terminal.</p>")
+_CONTENT_SECURITY_POLICY = (
+    "default-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; object-src 'none'; "
+    f"style-src 'self' 'sha256-{base64.b64encode(hashlib.sha256(_RELAUNCH_STYLE).digest()).decode()}'"
+)
 
 
 class HearthWebApplication:
@@ -120,12 +133,14 @@ class HearthWebApplication:
         workbench_task_state: Callable[[str, str], str | None] | None = None,
         workbench_task_action: Callable[[str, str, Mapping[str, str], str], Mapping[str, Any] | None] | None = None,
         workbench_sessions: Any = None,
+        workbench_projects: Any = None,
         rebuild_state: Path | None = None,
     ):
         self._service = service
         # ADR-0041: direct sessions (listing, detail, create, send, stop, SessionError); sends and stops need no preview.
         # ADR-0044 adds saving a draft and opening the work folder, also without one; the changes view only reads.
         self._workbench_sessions = workbench_sessions
+        self._workbench_projects = workbench_projects
         self._rebuild_state = rebuild_state  # ~/.hearth/rebuild.json, so a crash mid-rebuild is reported (ADR-0038); None in tests.
         self._semantic_index_thread: threading.Thread | None = None
         self._rebuild_claim = None  # rebuild.lock, held exclusively while this backend's rebuild owns the record.
@@ -172,12 +187,14 @@ class HearthWebApplication:
             return _WebResponse(HTTPStatus.UNAUTHORIZED, "text/html; charset=utf-8", _RELAUNCH_PAGE)
         if relative_path.startswith("api/") and not self._has_token(headers.get("X-Hearth-Session", "")):
             return self._json_error(HTTPStatus.UNAUTHORIZED, "This dashboard session is not valid. Reopen the Hearth app, or run hearth web again.")
-        if method == "POST" and headers.get("Origin") != f"http://{headers.get('Host', '')}":
+        if method in ("POST", "DELETE") and headers.get("Origin") != f"http://{headers.get('Host', '')}":
             # A missing or null Origin is refused too, so another site cannot make the person's browser post here.
             return self._json_error(HTTPStatus.FORBIDDEN, "Hearth accepts changes only from its own page.")
         try:
             if relative_path == "api/sessions" or relative_path.startswith("api/sessions/"):
                 return self._conversation(method, relative_path, body)
+            if relative_path == "api/projects" or relative_path.startswith("api/projects/"):
+                return self._projects(method, relative_path, body)
             if method == "GET":
                 return self._get(relative_path)
             if method == "POST" and relative_path.startswith("api/tasks/"):
@@ -360,9 +377,12 @@ class HearthWebApplication:
             if method == "POST" and len(parts) == 2 and parts[1] == "send":
                 at = payload.get("draft_at")
                 return self._json_response({"session": sessions.send(parts[0], text("message"), text("send"), at if isinstance(at, int) else None,
-                                                                     text("model"), text("effort"))})
+                                                                     text("model"), text("effort"), attachments=payload.get("attachments"))})
             if method == "POST" and len(parts) == 2 and parts[1] == "queue":
-                return self._json_response({"session": sessions.queue(parts[0], text("message"), text("send"), text("model"), text("effort"))})
+                return self._json_response({"session": sessions.queue(parts[0], text("message"), text("send"), text("model"), text("effort"),
+                                                                      attachments=payload.get("attachments"))})
+            if method == "POST" and len(parts) == 2 and parts[1] == "archive":
+                return self._json_response({"session": sessions.archive(parts[0], force=payload.get("force") is True)})
             if method == "POST" and len(parts) == 2 and parts[1] == "unqueue":
                 return self._json_response({"session": sessions.unqueue(parts[0])})
             if method == "POST" and len(parts) == 2 and parts[1] == "settings":
@@ -381,6 +401,26 @@ class HearthWebApplication:
                 return self._json_response({"session": sessions.stop(parts[0], text("run"))})
         except sessions.SessionError as exc:
             return self._json_error(HTTPStatus(exc.status), str(exc))
+        return self._not_found()
+
+    def _projects(self, method: str, relative_path: str, body: bytes) -> _WebResponse:
+        """The settings drawer's projects: list, save one, or remove one from projects.json (its folder stays)."""
+        projects = self._workbench_projects
+        if projects is None:
+            return self._json_error(HTTPStatus.NOT_FOUND, "The workbench is not connected to this interface.")
+        parts = relative_path.split("/")[2:]
+        try:
+            if method == "GET" and not parts:
+                return self._json_response({"projects": projects.list_projects()})
+            if method == "POST" and not parts:
+                payload = _json_body(body)
+                return self._json_response({"projects": projects.save_project(payload.get("name"), payload.get("path"),
+                                                                              payload.get("providers"), payload.get("check"))})
+            # The page's api() sends only GET and POST, so removing has a POST form beside DELETE.
+            if (method == "DELETE" and len(parts) == 1) or (method == "POST" and len(parts) == 2 and parts[1] == "delete"):
+                return self._json_response({"projects": projects.delete_project(parts[0])})
+        except projects.ProjectError as exc:
+            return self._json_error(HTTPStatus.BAD_REQUEST, str(exc))
         return self._not_found()
 
     def _task_action(self, relative_path: str, body: bytes, session: str) -> _WebResponse:
@@ -828,6 +868,9 @@ def _handler_type(application: HearthWebApplication) -> type[BaseHTTPRequestHand
         def do_POST(self) -> None:  # noqa: N802 - stdlib handler protocol
             self._respond("POST")
 
+        def do_DELETE(self) -> None:  # noqa: N802 - stdlib handler protocol
+            self._respond("DELETE")
+
         def do_HEAD(self) -> None:  # noqa: N802 - stdlib handler protocol
             self._respond("HEAD")
 
@@ -859,7 +902,7 @@ def _handler_type(application: HearthWebApplication) -> type[BaseHTTPRequestHand
                 self.send_header(name, value)
             self.send_header("Content-Length", str(len(response.body)))
             self.send_header("Cache-Control", "no-store")
-            self.send_header("Content-Security-Policy", "default-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; object-src 'none'")
+            self.send_header("Content-Security-Policy", _CONTENT_SECURITY_POLICY)
             self.send_header("Referrer-Policy", "no-referrer")
             self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("X-Frame-Options", "DENY")
@@ -881,7 +924,9 @@ def _handler_type(application: HearthWebApplication) -> type[BaseHTTPRequestHand
                 length = int(raw_length)
             except ValueError:
                 raise WebRequestError("The local request length is invalid.") from None
-            if length < 0 or length > _MAX_REQUEST_BODY_BYTES:
+            route = urlsplit(self.path).path.rstrip("/")
+            limit = _MAX_ATTACHMENT_BODY_BYTES if re.fullmatch(r"/api/sessions/[^/]+/(?:send|queue)", route) else _MAX_REQUEST_BODY_BYTES
+            if length < 0 or length > limit:
                 raise WebRequestError("The local request is too large.")
             return self.rfile.read(length)
 

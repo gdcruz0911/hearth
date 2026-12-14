@@ -30,7 +30,15 @@
       <symbol id="i-book" viewBox="0 0 24 24"><path d="M12 5v16M3 3c4-1 6 0 9 2 3-2 5-3 9-2v16c-4-1-6 0-9 2-3-2-5-3-9-2Z"/></symbol>
       <symbol id="i-tasks" viewBox="0 0 24 24"><path d="M9 6h11M9 12h11M9 18h11M4 6l1 1 2-2M4 12l1 1 2-2M4 18l1 1 2-2"/></symbol>
       <symbol id="i-hub" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><circle cx="4.5" cy="6" r="2"/><circle cx="19.5" cy="6" r="2"/><circle cx="12" cy="20.5" r="2"/><path d="m6.2 7.2 3.4 3M17.8 7.2l-3.4 3M12 15v3.5"/></symbol>
+      <symbol id="i-settings" viewBox="0 0 24 24"><path d="M4 7h9m4 0h3M4 17h3m4 0h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></symbol>
+      <symbol id="i-paperclip" viewBox="0 0 24 24"><path d="m21.4 11.1-9.2 9.2a6 6 0 0 1-8.5-8.5l9.2-9.2a4 4 0 0 1 5.7 5.7l-9.2 9.2a2 2 0 0 1-2.8-2.8l8.5-8.5"/></symbol>
+      <symbol id="i-archive" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="4" rx="1"/><path d="M5 8v11a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V8M10 12h4"/></symbol>
       <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></symbol>
+      <symbol id="i-claude" viewBox="0 0 24 24"><path d="M13.6 12.2L21.5 13.3M13.3 13.0L17.8 16.6M12.6 13.5L15.4 20.3M11.8 13.6L10.9 20.1M11.0 13.3L6.0 19.7M10.5 12.6L5.3 14.7M10.4 11.8L2.9 10.7M10.7 11.0L5.7 7.1M11.4 10.5L8.4 3.1M12.2 10.4L13.1 4.5M13.0 10.7L17.4 5.1M13.5 11.4L19.8 8.9"/></symbol>
+      <!-- i-codex: the OpenAI mark from Tabler Icons (brand-openai), MIT License, Copyright (c) 2020-2026 Paweł Kuna. -->
+      <symbol id="i-codex" viewBox="0 0 24 24"><path d="M11.217 19.384a3.501 3.501 0 0 0 6.783 -1.217v-5.167l-6 -3.35M5.214 15.014a3.501 3.501 0 0 0 4.446 5.266l4.34 -2.534v-6.946M6 7.63c-1.391 -.236 -2.787 .395 -3.534 1.689a3.474 3.474 0 0 0 1.271 4.745l4.263 2.514l6 -3.348M12.783 4.616a3.501 3.501 0 0 0 -6.783 1.217v5.067l6 3.45M18.786 8.986a3.501 3.501 0 0 0 -4.446 -5.266l-4.34 2.534v6.946M18 16.302c1.391 .236 2.787 -.395 3.534 -1.689a3.474 3.474 0 0 0 -1.271 -4.745l-4.308 -2.514l-5.955 3.42"/></symbol>
+      <!-- i-antigravity: a four-pointed spark for Gemini, drawn for Hearth. -->
+      <symbol id="i-antigravity" viewBox="0 0 24 24"><path d="M12 2.5C12.6 7.6 16.4 11.4 21.5 12C16.4 12.6 12.6 16.4 12 21.5C11.4 16.4 7.6 12.6 2.5 12C7.6 11.4 11.4 7.6 12 2.5Z"/></symbol>
     </defs></svg>
     <div class="app">
       <header class="titlebar">
@@ -44,7 +52,7 @@
             <a class="nav-item" href="#/sessions" data-view="sessions"><svg><use href="#i-chat"/></svg>Conversations</a>
             <a class="nav-item attention" href="#/attention" data-view="attention"><svg><use href="#i-bell"/></svg>Inbox<span id="needs-count" class="nav-count"></span></a>
           </nav>
-          <div class="section-label">Projects<a class="icon-button" href="#/sessions/new" aria-label="New conversation"><svg><use href="#i-plus"/></svg></a></div>
+          <div class="section-label">Projects<span class="section-actions"><button id="projects-open" class="icon-button" type="button" aria-label="Project settings" aria-haspopup="dialog"><svg><use href="#i-settings"/></svg></button><a class="icon-button" href="#/sessions/new" aria-label="New conversation"><svg><use href="#i-plus"/></svg></a></span></div>
           <div id="projects" class="projects"></div>
           <div class="side-bottom">
             <a id="tasks-link" class="nav-item" href="#/tasks" data-view="tasks" hidden><svg><use href="#i-tasks"/></svg>Tasks</a>
@@ -65,40 +73,11 @@
           <p id="status" class="status" role="status" aria-live="polite" hidden></p>
 
           <div id="convo-view" class="view sessions-view" data-view="sessions" hidden>
-            <form id="convo-form" class="convo-form" aria-labelledby="convo-form-heading" hidden>
-              <h2 id="convo-form-heading">New conversation</h2>
-              <p class="meta">Starting a conversation runs nothing; your first message starts the agent. Quitting Hearth stops a reply in progress and keeps the conversation.</p>
-              <label class="form-row">Project <select id="convo-project"></select></label>
-              <fieldset class="form-row">
-                <legend>Agent</legend>
-                <div id="convo-agents" class="choices"></div>
-              </fieldset>
-              <fieldset class="form-row">
-                <legend>What it may do</legend>
-                <div class="choices">
-                  <label class="choice"><input type="radio" name="convo-mode" value="full" checked><span>Full access: runs any command, without asking</span></label>
-                  <label class="choice"><input type="radio" name="convo-mode" value="edit"><span>Guarded: Claude asks before a command, Codex stays in its sandbox</span></label>
-                  <label class="choice"><input type="radio" name="convo-mode" value="read"><span>Read only</span></label>
-                </div>
-              </fieldset>
-              <div class="form-pair">
-                <label class="form-row">Model <input id="convo-model" type="text" list="convo-models" autocomplete="off" spellcheck="false" aria-describedby="convo-model-help"></label>
-                <datalist id="convo-models"></datalist>
-                <label class="form-row">Effort
-                  <select id="convo-effort"></select>
-                </label>
-              </div>
-              <p id="convo-model-help" class="meta">Hearth asks the CLI for this model and shows what the CLI reports for each reply.</p>
-              <p id="convo-form-error" class="status error" role="alert" hidden></p>
-              <div class="form-actions">
-                <button id="convo-start" class="btn primary" type="submit">Start conversation</button>
-                <button id="convo-cancel" class="btn" type="button">Cancel</button>
-              </div>
-            </form>
             <div id="convo-pane" class="convo-pane" hidden>
               <header class="work-header">
-                <span id="convo-project-name" class="crumb"></span><span class="slash" aria-hidden="true">/</span><h2 id="convo-title"></h2><span id="convo-badge"></span>
+                <span id="convo-project-name" class="crumb"></span><span class="slash" aria-hidden="true">/</span><h2 id="convo-title"></h2><span id="convo-badge"></span><span id="convo-capability" class="capability"></span><button id="convo-archive" class="btn small archive-btn" type="button" hidden><svg><use href="#i-archive"/></svg>Archive</button>
               </header>
+              <div id="convo-archive-confirm" class="archive-confirm" role="alert" hidden><span id="convo-archive-message"></span><button id="convo-archive-force" class="btn small danger" type="button">Discard and archive</button><button id="convo-archive-cancel" class="btn small" type="button">Cancel</button></div>
               <nav id="convo-tabs" class="convo-tabs" aria-label="Conversations in this project"></nav>
               <div id="convo-scroll" class="convo-scroll">
                 <ol id="convo-log" class="convo-log" aria-label="Conversation"></ol>
@@ -112,15 +91,18 @@
                 <form id="convo-composer" class="composer">
                   <label for="convo-message" class="visually-hidden">Message</label>
                   <textarea id="convo-message" rows="2"></textarea>
+                  <ul id="convo-attachments" class="attachments" aria-label="Attachments" hidden></ul>
                   <p id="convo-send-error" class="status error" role="alert" hidden></p>
                   <div class="composer-bar">
                     <span id="convo-mode" class="capability"></span>
-                    <span id="convo-recipient" class="recipient"></span>
-                    <label for="convo-turn-model" class="visually-hidden">Model</label>
-                    <input id="convo-turn-model" class="pick pick-model" type="text" list="convo-turn-models" autocomplete="off" spellcheck="false">
-                    <datalist id="convo-turn-models"></datalist>
-                    <label for="convo-turn-effort" class="visually-hidden">Effort</label>
-                    <select id="convo-turn-effort" class="pick"></select>
+                    <button id="convo-project-pick" class="chip-pick" type="button" popovertarget="convo-project-menu" aria-haspopup="menu" hidden></button>
+                    <ul id="convo-project-menu" class="pick-menu" popover role="menu" aria-label="Project"></ul>
+                    <button id="convo-access-pick" class="chip-pick" type="button" popovertarget="convo-access-menu" aria-haspopup="menu" hidden></button>
+                    <ul id="convo-access-menu" class="pick-menu" popover role="menu" aria-label="What it may do"></ul>
+                    <button id="convo-pick" class="pick-trigger" type="button" popovertarget="convo-pick-menu" aria-haspopup="menu"></button>
+                    <ul id="convo-pick-menu" class="pick-menu" popover role="menu" aria-label="Model and effort"></ul>
+                    <input id="convo-file" type="file" multiple hidden>
+                    <button id="convo-attach" class="icon-button" type="button" aria-label="Attach files"><svg><use href="#i-paperclip"/></svg></button>
                     <button id="convo-stop" class="btn stop" type="button" hidden>Stop</button>
                     <button id="convo-send" class="send" type="submit" aria-label="Send" disabled><svg><use href="#i-arrow"/></svg></button>
                   </div>
@@ -268,6 +250,26 @@
       <input id="find-input" type="search" placeholder="Find a conversation, project, or task" aria-label="Find work" autocomplete="off">
       <ul id="find-results" class="find-results"></ul>
       <p class="meta find-foot">Searches conversation titles, projects, agents, and task goals. Esc closes.</p>
+    </dialog>
+    <dialog id="projects-drawer" class="drawer" aria-labelledby="projects-drawer-title">
+      <header class="drawer-head">
+        <h2 id="projects-drawer-title">Projects</h2>
+        <button id="projects-close" class="icon-button" type="button" aria-label="Close"><svg><use href="#i-close"/></svg></button>
+      </header>
+      <ul id="project-rows" class="project-rows" aria-label="Projects"></ul>
+      <form id="project-form" class="project-form">
+        <label>Name<input id="project-name" required autocomplete="off" spellcheck="false"></label>
+        <label>Folder<input id="project-path" class="mono" required autocomplete="off" spellcheck="false"></label>
+        <fieldset>
+          <legend>Agents</legend>
+          <label><input type="checkbox" name="providers" value="claude">Claude</label>
+          <label><input type="checkbox" name="providers" value="codex">Codex</label>
+          <label><input type="checkbox" name="providers" value="antigravity">Gemini</label>
+        </fieldset>
+        <label>Check<input id="project-check" class="mono" autocomplete="off" spellcheck="false"></label>
+        <p id="project-error" class="status error" role="alert" hidden></p>
+        <div class="drawer-actions"><button id="project-remove" class="btn danger" type="button" hidden>Remove</button><button class="btn primary" type="submit">Save</button></div>
+      </form>
     </dialog>
   </body>
 </html>

@@ -52,5 +52,8 @@ Every command is listed in [docs/commands.md](docs/commands.md), and `hearth <co
 
 ## Documentation
 
-Design documents are kept on the author's Mac for now, so these links work only in a local checkout:
-[knowledge details](docs/knowledge.md), [privacy](docs/privacy.md), [architecture](docs/architecture.md), [decisions](docs/decisions/README.md), [workbench specification](docs/workbench-spec.md), [workbench plan](docs/workbench-plan.md), and [coding requirements](CODING_REQUIREMENTS.md).
+- [Agent instructions, trust boundaries & working rules](AGENTS.md)
+- [Design foundation](docs/design.md)
+- [Provider CLI notes](docs/providers.md)
+- [CLI commands](docs/commands.md)
+- [Release checklist](docs/release.md)

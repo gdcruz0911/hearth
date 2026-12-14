@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmdirSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, rmdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { openApp, pause, python, realBackend, repo, scratch, windowShowing, type Scratch } from "./helpers.ts";
@@ -155,6 +155,8 @@ async function queueing(t: import("node:test").TestContext, home: Scratch, id: s
   const page = await windowShowing(app, "Live ·");
   await page.evaluate((session) => void (window.location.hash = `#/sessions/${session}`), id);
   const box = page.locator("#convo-message");
+  // Typed before the conversation opens, the text would be replaced by its saved draft, and Send would stay off.
+  await page.getByRole("button", { name: "Send to Claude Code" }).waitFor();
   await box.fill("First message");
   await page.getByRole("button", { name: "Send to Claude Code" }).click();
   await page.locator("#convo-stop").waitFor({ state: "visible" });
@@ -295,6 +297,29 @@ test("closing the window with a draft that fails to save asks first, and keeps t
 
   assert.deepEqual(kept, { windows: 1, text: "Keep me" });
   assert.deepEqual(await app.evaluate(() => (globalThis as unknown as { asked: string[] }).asked), ["Hearth could not save every draft.", "Hearth could not save every draft."]);
+  assert.equal(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length), 0, "closed when told");
+});
+
+// A new conversation has no folder for its draft until its first message, so unsent text there is asked about, never lost silently.
+test("closing the window with unsent text in a new conversation asks first, and keeps the window by default", async (t) => {
+  const home = scratch();
+  conversation(home);
+  const { app } = await openApp(t, home, realBackend(home.dir));
+  const page = await windowShowing(app, "Live ·");
+  await page.evaluate(() => void (window.location.hash = "#/sessions/new"));
+  await page.locator("#convo-project-pick").filter({ hasText: "demo" }).waitFor();
+  await page.locator("#convo-message").fill("Not sent yet");
+  await page.locator("#convo-message").blur();
+  await answering(app, [0, 1]);  // Keep Hearth Open, then Close Without Saving.
+
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].close());
+  for (let tries = 0; tries < 80 && !(await app.evaluate(() => ((globalThis as unknown as { asked?: string[] }).asked ?? []).length)); tries++) await pause(100);
+  await pause(300);
+  const kept = { windows: await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length), text: await page.locator("#convo-message").inputValue() };
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].close());
+  for (let tries = 0; tries < 80 && (await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length)); tries++) await pause(100);
+
+  assert.deepEqual(kept, { windows: 1, text: "Not sent yet" });
   assert.equal(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length), 0, "closed when told");
 });
 
@@ -476,9 +501,9 @@ exec sleep 60
   });
 }
 
-// Found in the slice 2 proof: the form kept the last project picked, or else the first in projects.json, so two conversations
+// Found in the slice 2 proof: the old form kept the last project picked, or else the first in projects.json, so two conversations
 // started in the wrong project. As in Claude's and Codex's own apps, a new conversation starts where the keeper just was.
-test("the new-conversation form starts in the project of the conversation just viewed, or else the latest one", async (t) => {
+test("a new conversation starts in the project of the conversation just viewed, or else the latest one", async (t) => {
   const home = scratch();
   const env = { PATH: "/usr/bin:/bin", HOME: join(home.dir, "home"), HEARTH_HOME: join(home.dir, "hearth"), PYTHONPATH: join(repo, "src"),
                 GIT_AUTHOR_NAME: "Person", GIT_AUTHOR_EMAIL: "person@example.com", GIT_COMMITTER_NAME: "Person", GIT_COMMITTER_EMAIL: "person@example.com" };
@@ -503,20 +528,22 @@ test("the new-conversation form starts in the project of the conversation just v
   const { app } = await openApp(t, home, realBackend(home.dir));
   const page = await windowShowing(app, "Live ·");
   const formShows = async (project: string) => {
-    await page.locator("#convo-form").waitFor({ state: "visible" });
-    await page.waitForFunction((want) => (document.getElementById("convo-project") as HTMLSelectElement).value === want, project, { timeout: 10_000 })
-      .catch(() => undefined);
-    assert.equal(await page.locator("#convo-project").inputValue(), project);
+    const chip = page.locator("#convo-project-pick");
+    await chip.waitFor({ state: "visible" });
+    await chip.filter({ hasText: project }).waitFor({ timeout: 10_000 }).catch(() => undefined);
+    assert.equal(await chip.textContent(), project);
   };
   const open = async (hash: string) => page.evaluate((to) => void (window.location.hash = to), hash);
 
-  await open("#/sessions/new");  // Straight to the form after opening Hearth.
+  await open("#/sessions/new");  // Straight to a new conversation after opening Hearth.
   await formShows("beta");
   await open(`#/sessions/${alpha}`);
   await page.locator("#convo-message").waitFor();
   await open("#/sessions/new");
   await formShows("alpha");
-  await page.locator("#convo-project").selectOption("beta");  // Picked by hand, then left without starting.
+  await page.locator("#convo-project-pick").click();  // Picked by hand, then left without sending.
+  await page.getByRole("menuitemradio", { name: "beta" }).click();
+  assert.equal(await page.locator("#convo-project-pick").textContent(), "beta");
   await open(`#/sessions/${alpha}`);
   await page.locator("#convo-message").waitFor();
   await open("#/sessions/new");
@@ -590,4 +617,348 @@ echo '{"type": "turn.completed", "usage": {}}'
   assert.match(text ?? "", /Your next message to the agent starts with this result\./);
   assert.match(await page.locator("#convo-commands").textContent() ?? "", /Codex was told to run echo quick for its own checks\. After a turn that changes files, Hearth runs sleep 3; echo all-good outside the sandbox\./);
   await page.locator("#convo-stop").waitFor({ state: "hidden" });
+});
+
+test("the model menu picks a model and effort by keyboard, they go with the message, and Escape in it never stops a reply", async (t) => {
+  const home = scratch();
+  const id = conversation(home);
+  fakeClaude(home);
+  // This fake also writes what it was asked to run, so the chosen model and effort can be read back.
+  const bin = join(home.dir, "home/.local/bin/claude");
+  writeFileSync(bin, readFileSync(bin, "utf8").replace("echo launch >>", 'echo "launch $*" >>'));
+  const { app } = await openApp(t, home, realBackend(home.dir), { env: { PATH: "/usr/bin:/bin" } });
+  const page = await windowShowing(app, "Live ·");
+  await page.evaluate((session) => void (window.location.hash = `#/sessions/${session}`), id);
+
+  const trigger = page.locator("#convo-pick");
+  await trigger.filter({ hasText: "Medium" }).waitFor();
+  await trigger.click();
+  const menu = page.getByRole("menu", { name: "Model and effort" });
+  await menu.waitFor();
+  // Each Claude version by name, opened on the project's default, then More models with a field for any other name.
+  const names = async () => menu.locator(".pick-item .pick-name").allTextContents();
+  assert.deepEqual(await names(), ["Fable 5.2", "Opus 5.5", "Sonnet 5.5", "Haiku 5.5", "More models"]);
+  assert.equal(await menu.locator('.pick-item[aria-checked="true"] .pick-name').textContent(), "Sonnet 5.5");
+  await page.keyboard.press("ArrowDown");  // From Sonnet 5.5 to More models.
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("ArrowRight");  // Replaces the list, behind a way back.
+  await menu.locator(".pick-back").waitFor();
+  assert.equal(await menu.getByPlaceholder("Other model").isVisible(), true);
+  await page.keyboard.press("ArrowLeft");  // Back to the current models, on the first.
+  await menu.locator(".pick-back").waitFor({ state: "detached" });
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("ArrowRight");
+  await page.getByRole("menu", { name: "Opus 5.5 effort" }).waitFor();
+  await page.keyboard.press("Escape");  // Closes the efforts only: the menu stays open on Opus 5.5.
+  await page.getByRole("menu", { name: "Opus 5.5 effort" }).waitFor({ state: "hidden" });
+  assert.equal(await menu.isVisible(), true);
+  await page.keyboard.press("ArrowRight");
+  await page.keyboard.press("ArrowDown");  // From Medium, the effort in use, to High.
+  await page.keyboard.press("Enter");
+  await menu.waitFor({ state: "hidden" });
+  assert.equal(await trigger.getAttribute("aria-label"), "Claude Code Opus 5.5, high effort");
+
+  await page.locator("#convo-message").fill("Use the choice");
+  await page.getByRole("button", { name: "Send to Claude Code" }).click();
+  await page.locator("#convo-stop").waitFor({ state: "visible" });
+  await trigger.click();
+  await menu.waitFor();
+  await page.keyboard.press("Escape");
+  await menu.waitFor({ state: "hidden" });
+  assert.equal(await page.locator("#convo-stop").isVisible(), true, "Escape closed the menu and left the reply running");
+  await page.locator("#convo-stop").waitFor({ state: "hidden", timeout: 20_000 });
+  const launch = readFileSync(join(home.dir, "home/launches.log"), "utf8");
+  assert.match(launch, /--model claude-opus-5-5\b/);
+  assert.match(launch, /--effort high\b/);
+  assert.equal(await page.locator(".convo-turn .turn-meta .badge").first().textContent(), "done");
+});
+
+test("the model menu shows Codex's own names, its current models first, and only the efforts Codex lists for each", async (t) => {
+  const home = scratch();
+  conversation(home);
+  const env = { PATH: "/usr/bin:/bin", HOME: join(home.dir, "home"), HEARTH_HOME: join(home.dir, "hearth"), PYTHONPATH: join(repo, "src") };
+  const id = execFileSync(python, ["-c", "from hearth.workbench import sessions; print(sessions.create('demo', 'codex', 'full', 'gpt-fast', 'low', 'request-codex-01')['id'])"],
+                          { env }).toString().trim();
+  // The only Codex the app can find, and all it does is list three models: two current, out of order, and one legacy.
+  const bin = join(home.dir, "home/.local/bin");
+  mkdirSync(bin, { recursive: true });
+  const level = (effort: string) => ({ effort });
+  const catalog = { models: [
+    { slug: "gpt-deep", display_name: "GPT Deep", priority: 2, description: "Model for complex work.", visibility: "list",
+      default_reasoning_level: "high", supported_reasoning_levels: ["medium", "high", "ultra"].map(level) },
+    { slug: "gpt-old", display_name: "GPT Old", priority: 3, description: "Legacy model for coding.", visibility: "list",
+      supported_reasoning_levels: ["low", "medium"].map(level) },
+    { slug: "gpt-fast", display_name: "GPT Fast", priority: 1, description: "Fast model.", visibility: "list",
+      supported_reasoning_levels: ["low", "medium"].map(level) }] };
+  writeFileSync(join(bin, "codex"), `#!/bin/sh\ncat <<'JSON'\n${JSON.stringify(catalog)}\nJSON\n`);
+  chmodSync(join(bin, "codex"), 0o755);
+  const { app } = await openApp(t, home, realBackend(home.dir), { env: { PATH: "/usr/bin:/bin" } });
+  const page = await windowShowing(app, "Live ·");
+  await page.evaluate((session) => void (window.location.hash = `#/sessions/${session}`), id);
+
+  await page.locator("#convo-pick").filter({ hasText: "GPT Fast" }).waitFor();
+  await page.locator("#convo-pick").click();
+  const menu = page.getByRole("menu", { name: "Model and effort" });
+  assert.deepEqual(await menu.locator(".pick-item .pick-name").allTextContents(), ["GPT Fast", "GPT Deep", "More models"]);
+  const efforts = async (model: string) => {
+    // By keyboard: a pointer's hover never registers in a test window that is not in front.
+    await menu.locator(".pick-item", { hasText: model }).focus();
+    await page.keyboard.press("ArrowRight");
+    const sub = page.getByRole("menu", { name: `${model} effort` });
+    await sub.waitFor();
+    const levels = await sub.locator(".pick-level").allTextContents();
+    await page.keyboard.press("ArrowLeft");
+    return levels;
+  };
+  assert.deepEqual(await efforts("GPT Fast"), ["Low", "Medium"]);
+  assert.deepEqual(await efforts("GPT Deep"), ["Medium", "High", "Ultra"]);
+  // Picked by its row, GPT Deep starts at the effort Codex gives it, not at the low chosen for GPT Fast.
+  await menu.locator(".pick-item", { hasText: "GPT Deep" }).click();
+  assert.equal(await page.locator("#convo-pick").getAttribute("aria-label"), "Codex GPT Deep, high effort");
+  await page.locator("#convo-pick").click();
+  await menu.locator("[data-drill]").click();
+  await menu.locator(".pick-back").waitFor();
+  assert.deepEqual(await menu.locator(".pick-item .pick-name").allTextContents(), ["More models", "GPT Old"]);
+});
+
+test("a new conversation is the message box: its choices sit on it, and the first message creates and sends it", async (t) => {
+  const home = scratch();
+  conversation(home);  // Makes the project, which allows both agents, and one earlier conversation in it.
+  fakeClaude(home);
+  const bin = join(home.dir, "home/.local/bin/claude");
+  writeFileSync(bin, readFileSync(bin, "utf8").replace("echo launch >>", 'echo "launch $*" >>'));
+  const { app } = await openApp(t, home, realBackend(home.dir), { env: { PATH: "/usr/bin:/bin" } });
+  const page = await windowShowing(app, "Live ·");
+  await page.evaluate(() => void (window.location.hash = "#/sessions/new"));
+
+  await page.locator("#convo-project-pick").filter({ hasText: "demo" }).waitFor();
+  assert.equal(await page.locator("#convo-mode").isHidden(), true);
+  await page.locator("#convo-access-pick").click();
+  await page.getByRole("menuitemradio", { name: /Read only/ }).click();
+  assert.equal(await page.locator("#convo-access-pick").textContent(), "Reads only");
+
+  await page.locator("#convo-pick").click();
+  const menu = page.getByRole("menu", { name: "Model and effort" });
+  // A new conversation's menu opens on the agents the project allows, each naming its current pick; one replaces the list.
+  assert.deepEqual(await menu.locator(".pick-item .pick-name").allTextContents(), ["Claude", "GPT"]);
+  await menu.getByRole("menuitem", { name: /Claude/ }).click();
+  await menu.locator(".pick-back").waitFor();
+  await menu.getByRole("menuitemradio", { name: /Haiku/ }).click();
+  assert.equal(await page.locator("#convo-pick").getAttribute("aria-label"), "Claude Code Haiku 5.5, medium effort");
+
+  const before = (await page.evaluate(() => window.location.hash));
+  await page.locator("#convo-message").fill("Read the README");
+  await page.getByRole("button", { name: "Send to Claude Code" }).click();
+  await page.waitForFunction((was) => window.location.hash !== was, before);
+  await page.locator(".convo-turn .said-text", { hasText: "Read the README" }).waitFor();
+  await page.locator("#convo-stop").waitFor({ state: "hidden", timeout: 20_000 });
+  assert.equal(await page.locator("#convo-mode").textContent(), "Reads only");  // Fixed now, and a label again.
+  assert.equal(await page.locator("#convo-access-pick").isHidden(), true);
+  assert.match(readFileSync(join(home.dir, "home/launches.log"), "utf8"), /--model claude-haiku-5-5\b/);
+  assert.equal(await page.locator("#convo-message").inputValue(), "");
+  const records = JSON.parse(execFileSync(python, ["-c", "import json; from hearth.workbench import sessions; print(json.dumps(sessions.listing()['sessions']))"],
+    { env: { PATH: "/usr/bin:/bin", HOME: join(home.dir, "home"), HEARTH_HOME: join(home.dir, "hearth"), PYTHONPATH: join(repo, "src") } }).toString());
+  assert.equal(records.length, 2, "one conversation made, however many requests it took");
+  assert.deepEqual([records[0].mode, records[0].model, records[0].turn_count], ["read", "claude-haiku-5-5", 1]);
+});
+
+// ADR-0052: a Gemini conversation, started from the message box, streams its reply, stops, and resumes agy's conversation.
+test("a Gemini conversation streams its reply, can be stopped, and the next message resumes it", async (t) => {
+  const home = scratch();
+  conversation(home);
+  const projects = join(home.dir, "hearth/projects.json");
+  const listed = JSON.parse(readFileSync(projects, "utf8"));
+  listed.demo.providers = ["claude", "antigravity"];
+  writeFileSync(projects, JSON.stringify(listed));
+  // The only agy the app can find: it lists two efforts of one model, and answers as agy 1.5.28 does. Its second turn hangs.
+  const bin = join(home.dir, "home/.local/bin");
+  mkdirSync(bin, { recursive: true });
+  const step = (state: string, text: string) => JSON.stringify({ event: "step_update", step_update: { conversation_id: "agy-1", step_index: 1, state,
+    step_type: "agent_response", text_delta: text } });
+  writeFileSync(join(bin, "agy"), `#!/bin/sh
+if [ "$1" = models ]; then printf 'gemini-4-neon-medium\\tGemini 4 Neon (Medium)\\ngemini-4-neon-high\\tGemini 4 Neon (High)\\n'; exit 0; fi
+echo "launch $*" >> "$HOME/launches.log"
+cat > /dev/null
+echo '{"event": "init", "conversation_id": "agy-1"}'
+echo '${step("ACTIVE", "Hello **there**")}'
+[ "$(wc -l < "$HOME/launches.log")" -eq 2 ] && exec sleep 60
+sleep 3
+echo '${step("DONE", " from Gemini\\n")}'
+echo '{"event": "result", "result": {"conversation_id": "agy-1", "status": "SUCCESS", "response": "Hello **there** from Gemini\\n"}}'
+`);
+  chmodSync(join(bin, "agy"), 0o755);
+  const { app } = await openApp(t, home, realBackend(home.dir), { env: { PATH: "/usr/bin:/bin" } });
+  const page = await windowShowing(app, "Live ·");
+  await page.evaluate(() => void (window.location.hash = "#/sessions/new"));
+
+  await page.locator("#convo-project-pick").filter({ hasText: "demo" }).waitFor();
+  await page.locator("#convo-access-pick").click();
+  await page.getByRole("menuitemradio", { name: /Guarded/ }).click();
+  await page.locator("#convo-pick").click();
+  const menu = page.getByRole("menu", { name: "Model and effort" });
+  assert.deepEqual(await menu.locator(".pick-item .pick-name").allTextContents(), ["Claude", "Gemini"]);
+  assert.equal(await menu.getByRole("menuitem", { name: /Gemini/ }).locator(".logo-antigravity").count(), 1);
+  await menu.getByRole("menuitem", { name: /Gemini/ }).click();
+  await menu.locator(".pick-back").waitFor();
+  // agy lists each effort as its own model; the menu shows the model once, named as agy names it.
+  assert.deepEqual(await menu.locator(".pick-item:not([data-back]):not([data-drill]) > .pick-name").allTextContents(), ["Gemini 4 Neon"]);
+  await menu.getByRole("menuitemradio", { name: /Gemini 4 Neon/ }).click();
+  assert.equal(await page.locator("#convo-pick").getAttribute("aria-label"), "Gemini Gemini 4 Neon, medium effort");
+
+  await page.locator("#convo-message").fill("Say hello");
+  await page.getByRole("button", { name: "Send to Gemini" }).click();
+  // The first piece shows while the reply runs, and the whole reply is rendered once agy says the step is done.
+  await page.locator("#convo-log .reply-text.draft", { hasText: "Hello **there**" }).waitFor({ timeout: 20_000 });
+  await page.locator("#convo-log .reply-text.md strong", { hasText: "there" }).waitFor({ timeout: 20_000 });
+  await page.locator("#convo-stop").waitFor({ state: "hidden", timeout: 20_000 });
+  assert.equal(await page.locator("#convo-log .reply-text.draft").count(), 0);
+  await page.locator(".convo-turn .turn-meta", { hasText: "asked for gemini-4-neon · the CLI named no model" }).waitFor();  // agy names none.
+
+  await page.locator("#convo-message").fill("Wait");
+  await page.getByRole("button", { name: "Send to Gemini" }).click();
+  await page.locator("#convo-log .reply-text.draft", { hasText: "Hello **there**" }).waitFor({ timeout: 20_000 });
+  await page.locator("#convo-stop").click();
+  await page.getByText("You stopped this reply.", { exact: false }).waitFor({ timeout: 20_000 });
+
+  await page.locator("#convo-message").fill("Again");
+  await page.getByRole("button", { name: "Send to Gemini" }).click();
+  await page.locator("#convo-log .reply-text.md strong").nth(1).waitFor({ timeout: 20_000 });
+  await page.locator("#convo-stop").waitFor({ state: "hidden", timeout: 20_000 });
+  const launches = readFileSync(join(home.dir, "home/launches.log"), "utf8").trim().split("\n");
+  assert.equal(launches.length, 3);
+  assert.match(launches[0], /--model gemini-4-neon --effort medium .*--mode accept-edits/);
+  assert.doesNotMatch(launches[0], /--conversation/);
+  assert.match(launches[1], /^launch --conversation agy-1 /);
+  assert.match(launches[2], /^launch --conversation agy-1 /);
+});
+
+test("the Project settings drawer adds, edits, and removes a project, and the message box and its access labels follow", async (t) => {
+  const home = scratch();
+  const id = conversation(home);  // demo allows Claude and Codex, with one full-access Claude conversation.
+  const notes = join(home.dir, "notes");  // A plain folder, not a Git repository.
+  mkdirSync(notes);
+  const saved = () => JSON.parse(readFileSync(join(home.dir, "hearth/projects.json"), "utf8"));
+  const { app } = await openApp(t, home, realBackend(home.dir), { env: { PATH: "/usr/bin:/bin" } });
+  const page = await windowShowing(app, "Live ·");
+  await page.evaluate((session) => void (window.location.hash = `#/sessions/${session}`), id);
+  await page.locator("#convo-mode").filter({ hasText: "Full access" }).waitFor();
+  assert.equal(await page.locator("#convo-capability").textContent(), "Full access");
+
+  const drawer = page.getByRole("dialog", { name: "Projects" });
+  const rows = drawer.locator(".project-row > span");
+  await page.getByRole("button", { name: "Project settings" }).click();
+  await drawer.locator('.project-row[aria-current="true"]', { hasText: "demo" }).waitFor();  // Opens on the project shown.
+  assert.deepEqual(await rows.allTextContents(), ["demo", "New project"]);
+  assert.equal(await page.locator("#project-name").getAttribute("readonly"), "");
+
+  // Added: a non-Git folder that allows Codex, chosen at once in a new conversation's message box.
+  await drawer.locator(".project-row.new").click();
+  await page.locator("#project-name").fill("notes");
+  await page.locator("#project-path").fill(notes);
+  await drawer.getByRole("button", { name: "Save" }).click();
+  await drawer.getByRole("alert").filter({ hasText: "at least one agent" }).waitFor();
+  await drawer.getByLabel("Codex").check();
+  await drawer.getByRole("button", { name: "Save" }).click();
+  await drawer.locator('.project-row[aria-current="true"]', { hasText: "notes" }).waitFor();
+  assert.deepEqual(await rows.allTextContents(), ["demo", "notes", "New project"]);
+  assert.deepEqual(saved().notes, { path: realpathSync(notes), providers: ["codex"] });  // Saved resolved.
+  await drawer.getByRole("button", { name: "Close" }).click();
+
+  await page.evaluate(() => void (window.location.hash = "#/sessions/new"));
+  await page.locator("#convo-project-pick").filter({ hasText: "demo" }).waitFor();
+  await page.locator("#convo-project-pick").click();
+  await page.getByRole("menuitemradio", { name: "notes" }).click();
+  await page.locator("#convo-access-pick").click();
+  await page.getByRole("menuitemradio", { name: /Guarded/ }).click();
+  assert.equal(await page.locator("#convo-access-pick").textContent(), "Sandbox; Hearth checks");
+  assert.equal(await page.locator("#convo-capability").textContent(), "Sandbox; Hearth checks");
+
+  // Edited: Gemini instead of Codex, and the guarded label follows the agent without a reload.
+  await page.getByRole("button", { name: "Project settings" }).click();
+  await drawer.locator('.project-row[aria-current="true"]', { hasText: "notes" }).waitFor();
+  await drawer.getByLabel("Codex").uncheck();
+  await drawer.getByLabel("Gemini").check();
+  await page.locator("#project-check").fill("make check");
+  await drawer.getByRole("button", { name: "Save" }).click();
+  await drawer.getByRole("button", { name: "Close" }).click();
+  await page.locator("#convo-access-pick").filter({ hasText: "Edits files; Hearth checks" }).waitFor();
+  assert.deepEqual(saved().notes, { path: realpathSync(notes), providers: ["antigravity"], check: "make check" });
+  await page.locator("#convo-project-pick").click();
+  await page.getByRole("menuitemradio", { name: "demo" }).click();
+  assert.equal(await page.locator("#convo-access-pick").textContent(), "Asks before commands");
+
+  // Removed: gone from the drawer, the file, and the message box's projects; its folder stays.
+  await page.getByRole("button", { name: "Project settings" }).click();
+  await drawer.locator(".project-row", { hasText: "notes" }).click();
+  await drawer.getByRole("button", { name: "Remove" }).click();
+  await drawer.locator('.project-row.new[aria-current="true"]').waitFor();
+  assert.deepEqual(await rows.allTextContents(), ["demo", "New project"]);
+  assert.deepEqual(Object.keys(saved()), ["demo"]);
+  assert.ok(existsSync(notes), "removing a project leaves its folder");
+  await drawer.getByRole("button", { name: "Close" }).click();
+  await page.locator("#convo-project-pick").click();
+  await page.getByRole("menuitemradio", { name: "demo" }).waitFor();
+  assert.equal(await page.getByRole("menuitemradio", { name: "notes" }).count(), 0);
+});
+
+test("a model that takes no effort shows no effort, in the message box or its menu", async (t) => {
+  const home = scratch();
+  conversation(home);
+  // The only Codex the app can find lists one model with efforts and one without any.
+  const bin = join(home.dir, "home/.local/bin");
+  mkdirSync(bin, { recursive: true });
+  const catalog = { models: [
+    { slug: "gpt-fast", display_name: "GPT Fast", priority: 1, visibility: "list", supported_reasoning_levels: [{ effort: "low" }, { effort: "medium" }] },
+    { slug: "gpt-plain", display_name: "GPT Plain", priority: 2, visibility: "list", supported_reasoning_levels: [] }] };
+  writeFileSync(join(bin, "codex"), `#!/bin/sh\ncat <<'JSON'\n${JSON.stringify(catalog)}\nJSON\n`);
+  chmodSync(join(bin, "codex"), 0o755);
+  const { app } = await openApp(t, home, realBackend(home.dir), { env: { PATH: "/usr/bin:/bin" } });
+  const page = await windowShowing(app, "Live ·");
+  await page.evaluate(() => void (window.location.hash = "#/sessions/new"));
+
+  await page.locator("#convo-project-pick").filter({ hasText: "demo" }).waitFor();
+  await page.locator("#convo-pick").click();
+  const menu = page.getByRole("menu", { name: "Model and effort" });
+  await menu.getByRole("menuitem", { name: /GPT/ }).click();
+  const plain = menu.locator(".pick-item", { hasText: "GPT Plain" });
+  await plain.waitFor();
+  assert.equal(await plain.getAttribute("aria-haspopup"), null);
+  assert.equal(await menu.locator(".pick-row", { hasText: "GPT Plain" }).locator(".pick-sub").count(), 0);
+  await plain.focus();
+  await page.keyboard.press("ArrowRight");  // Opens nothing: there are no efforts to show.
+  assert.equal(await page.getByRole("menu", { name: "GPT Plain effort" }).count(), 0);
+  await plain.click();
+  assert.equal(await page.locator("#convo-pick").getAttribute("aria-label"), "Codex GPT Plain");
+  assert.equal(await page.locator("#convo-pick .pick-effort").count(), 0);
+});
+
+test("attaching a file sends it with the message, and archiving removes the worktree after confirming uncommitted changes", async (t) => {
+  const home = scratch();
+  const id = conversation(home);
+  fakeClaude(home);
+  const note = join(home.dir, "slide.txt");
+  writeFileSync(note, "lecture notes\n");
+  const { app } = await openApp(t, home, realBackend(home.dir), { env: { PATH: "/usr/bin:/bin" } });
+  const page = await windowShowing(app, "Live ·");
+  await page.evaluate((session) => void (window.location.hash = `#/sessions/${session}`), id);
+  await page.locator("#convo-mode").filter({ hasText: "Full access" }).waitFor();
+
+  // Attach a file via the hidden file input, see its chip, and send it with a message.
+  await page.locator("#convo-file").setInputFiles(note);
+  await page.locator("#convo-attachments .attachment-chip", { hasText: "slide.txt" }).waitFor();
+  await page.locator("#convo-message").fill("Read the attachment");
+  await page.getByRole("button", { name: "Send to Claude Code" }).click();
+  await page.locator(".convo-turn .turn-attachments .attachment-chip", { hasText: "slide.txt" }).waitFor({ timeout: 20_000 });
+  await page.locator("#convo-attachments").waitFor({ state: "hidden", timeout: 20_000 });
+  await page.locator("#convo-stop").waitFor({ state: "hidden", timeout: 20_000 });
+  assert.equal(readFileSync(join(home.dir, "hearth/tasks", id, "attachments/slide.txt"), "utf8"), "lecture notes\n");
+
+  // Dirty the worktree, click Archive, confirm discard, and verify the conversation is removed from the sidebar and worktree is gone.
+  const worktree = join(home.dir, "hearth/worktrees/demo", id);
+  writeFileSync(join(worktree, "scratch.txt"), "unsaved\n");
+  await page.locator("#convo-archive").click();
+  await page.locator("#convo-archive-confirm").waitFor({ state: "visible" });
+  await page.locator("#convo-archive-force").click();
+  await page.waitForFunction((archived) => !window.location.hash.includes(archived), id);
+  assert.equal(existsSync(worktree), false);
 });

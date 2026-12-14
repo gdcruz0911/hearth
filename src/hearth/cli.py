@@ -46,7 +46,7 @@ from .runtime import (
 from .service import HearthService
 from .store import NewerDatabaseError, SQLiteStore, current_database_problem
 from .web import HearthWebServer, _document_payload
-from .workbench import ask, evals, google, sessions, stats, tasks, transcript, usage
+from .workbench import ask, evals, google, projects, sessions, stats, tasks, transcript, usage
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -403,7 +403,7 @@ def _run(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
                                      workbench_tasks=tasks.dashboard_tasks,
                                      workbench_transcript=transcript.read, workbench_diff=transcript.diff,
                                      workbench_task_state=tasks.dashboard_task_state, workbench_task_action=tasks.dashboard_action,
-                                     workbench_sessions=sessions, rebuild_state=hearth_home() / "rebuild.json")
+                                     workbench_sessions=sessions, workbench_projects=projects, rebuild_state=hearth_home() / "rebuild.json")
             # A desktop shell stops its backend with SIGTERM: finish the current request, then shut down as Ctrl+C does.
             signal.signal(signal.SIGTERM, lambda signum, frame: server.request_stop())
             if args.desktop:

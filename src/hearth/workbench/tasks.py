@@ -430,9 +430,14 @@ def parse_events(provider: str, text: str) -> dict:
                 result["usage"] = event.get("usage")
             elif event.get("type") in ("turn.failed", "error"):
                 result["error"] = "provider_error"
-        elif provider == "antigravity" and event.get("event") == "result":
+        elif provider == "antigravity":
+            # The conversation's ID is on every event, so a turn stopped before its result can still be resumed.
+            step = event.get("step_update") if isinstance(event.get("step_update"), dict) else {}
+            result["session_id"] = event.get("conversation_id") or step.get("conversation_id") or result["session_id"]
+            if event.get("event") != "result":
+                continue
             outcome = event["result"]
-            result.update(final=outcome.get("response") or "", session_id=outcome.get("conversation_id"), usage=outcome.get("usage"))
+            result.update(final=outcome.get("response") or "", session_id=outcome.get("conversation_id") or result["session_id"], usage=outcome.get("usage"))
             if outcome.get("status") != "SUCCESS":
                 result["error"] = "provider_error"
     if result["error"] and "authenticate" in result["final"].lower():

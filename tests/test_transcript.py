@@ -10,7 +10,7 @@ from unittest import mock
 from hearth.workbench import transcript
 
 PROVIDERS = Path(__file__).with_name("fixtures") / "public/providers"
-STREAMS = {"claude": "claude-print-2.1.283.jsonl", "codex": "codex-exec-0.157.1.jsonl", "antigravity": "agy-print-1.2.11.jsonl"}
+STREAMS = {"claude": "claude-print-2.1.283.jsonl", "codex": "codex-exec-0.157.1.jsonl", "antigravity": "agy-print-1.5.28.jsonl"}
 
 
 class TranscriptTests(unittest.TestCase):
@@ -35,7 +35,7 @@ class TranscriptTests(unittest.TestCase):
 
     def test_each_providers_recorded_stream_becomes_display_items(self) -> None:
         expected = {"claude": {"start", "message", "result"}, "codex": {"start", "tool", "output", "message"},
-                    "antigravity": {"start", "tool", "output", "message", "result"}}
+                    "antigravity": {"start", "tool", "output", "delta", "result"}}
         for provider, name in STREAMS.items():
             with self.subTest(provider=provider):
                 path = self.run_with(provider, (PROVIDERS / name).read_bytes())
@@ -45,6 +45,16 @@ class TranscriptTests(unittest.TestCase):
                 self.assertEqual({item["kind"] for item in shown["items"]}, expected[provider])
                 self.assertEqual(shown["offset"], path.stat().st_size)
                 self.assertTrue(all(isinstance(item["text"], str) for item in shown["items"]))
+
+    def test_agys_reply_pieces_end_on_the_steps_done_and_a_refused_command_shows_as_failed(self) -> None:
+        self.run_with("antigravity", (PROVIDERS / STREAMS["antigravity"]).read_bytes())
+
+        items = transcript.read("20260930-120000", "01-implement-antigravity", 0)["items"]
+
+        pieces = [item for item in items if item["kind"] == "delta"]
+        self.assertEqual([item.get("end", False) for item in pieces], [False] * (len(pieces) - 1) + [True])
+        self.assertEqual("".join(item["text"] for item in pieces), items[-1]["text"])  # The same text as the result's.
+        self.assertTrue(any(item["kind"] == "output" and item.get("error") and "ls -la" in item["text"] for item in items))
 
     def test_a_line_still_being_written_waits_for_the_next_read(self) -> None:
         lines = (PROVIDERS / STREAMS["codex"]).read_bytes().splitlines(keepends=True)
@@ -75,6 +85,24 @@ class TranscriptTests(unittest.TestCase):
         (item,) = transcript.read("20260930-120000", "01-implement-codex", 0)["items"]
 
         self.assertTrue(item["text"].endswith("[5 more characters in the run's events.jsonl]"))
+
+    def test_document_payloads_are_removed_while_attachment_metadata_is_preserved(self) -> None:
+        event = {"type": "user", "message": {"content": [
+            {"type": "tool_result", "content": [{"type": "text", "text": "Read one page."},
+                                               {"type": "document", "source": {"type": "base64", "data": "eA=="}}]}]},
+                 "tool_use_result": {"type": "pdf", "file": {"base64": "eA==", "originalSize": 1}}}
+        self.assertTrue(transcript._strip_claude_media(event))
+        self.assertNotIn("eA==", json.dumps(event))
+        self.run_with("claude", (json.dumps(event) + "\n").encode())
+        task_path = self.task_dir / "task.json"
+        record = json.loads(task_path.read_text(encoding="utf-8"))
+        attachments = [{"name": "sample.pdf", "path": "/tmp/attachments/sample.pdf"}]
+        record["runs"][0]["attachments"] = attachments
+        task_path.write_text(json.dumps(record), encoding="utf-8")
+
+        shown = transcript.read("20260930-120000", "01-implement-claude", 0)
+        self.assertEqual(shown["attachments"], attachments)
+        self.assertEqual(shown["items"][0]["text"].strip(), "Read one page.")
 
 
 class DiffTests(unittest.TestCase):

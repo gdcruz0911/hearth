@@ -34,7 +34,8 @@ def read(task_id: str, run: str, offset: int) -> dict | None:
     complete = chunk[: chunk.rfind(b"\n") + 1]  # A line still being written waits for the next call.
     items = [item for line in complete.decode("utf-8", errors="replace").splitlines() for item in _items(record["provider"], line)]
     return {"task": task_id, "run": run, "role": record["role"], "provider": record["provider"], "items": items,
-            "offset": offset + len(complete), "finished": bool(record.get("finished"))}
+            "offset": offset + len(complete), "finished": bool(record.get("finished")),
+            **({"attachments": record["attachments"]} if record.get("attachments") else {})}
 
 
 def diff(task_id: str) -> dict | None:
@@ -66,6 +67,28 @@ def _items(provider: str, line: str) -> list[dict]:
         return []
     found = {"claude": _claude, "codex": _codex, "antigravity": _antigravity}.get(provider, lambda event: [])(event)
     return [{**item, "text": _clip(item.get("text"))} for item in found]
+
+
+def _strip_claude_media(event: dict) -> bool:
+    """Claude's Read results duplicate image and PDF bytes. Keep the event and omit both payloads."""
+    if event.get("type") != "user":
+        return False
+    changed = False
+    result = event.get("tool_use_result")
+    file = result.get("file") if isinstance(result, dict) else None
+    if isinstance(file, dict) and "base64" in file:
+        del file["base64"]
+        changed = True
+    message = event.get("message")
+    parts = message.get("content") if isinstance(message, dict) else None
+    for part in parts if isinstance(parts, list) else []:
+        content = part.get("content") if isinstance(part, dict) and part.get("type") == "tool_result" else None
+        for item in content if isinstance(content, list) else []:
+            source = item.get("source") if isinstance(item, dict) else None
+            if isinstance(source, dict) and source.get("type") == "base64" and "data" in source:
+                del source["data"]
+                changed = True
+    return changed
 
 
 def _claude(event: dict) -> list[dict]:
@@ -134,13 +157,18 @@ def _antigravity(event: dict) -> list[dict]:
     if kind != "step_update":
         return []
     if step.get("step_type") == "agent_response" and step.get("text_delta"):
-        return [{"kind": "message", "text": step["text_delta"]}]
+        # agy sends a reply only as pieces, the last on the step's DONE (agy 1.5.28); `end` tells the page the reply is whole. In the
+        # 24 probe streams a step with text always ended on a DONE with text; a DONE without text was a thinking-only step.
+        return [{"kind": "delta", "text": step["text_delta"], **({"end": True} if step.get("state") == "DONE" else {})}]
     if step.get("step_type") == "tool":
         info = step.get("tool_info") or {}
         if step.get("state") == "ACTIVE":
             return [{"kind": "tool", "tool": step.get("tool_name"), "text": json.dumps(info.get("parameters") or {})}]
         if step.get("state") == "DONE":
             return [{"kind": "output", "text": info.get("output")}]
+        if step.get("state") == "ERROR":  # A refused or failed tool, such as a denied command.
+            error = info.get("error") if isinstance(info.get("error"), dict) else {}
+            return [{"kind": "output", "text": error.get("message") or "The tool failed.", "error": True}]
     return []
 
 

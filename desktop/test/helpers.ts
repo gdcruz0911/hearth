@@ -31,6 +31,9 @@ export function scratch(): Scratch {
   return { dir, log: join(dir, "backend.jsonl") };
 }
 
+// Keeps a launched app's windows hidden and out of the Dock (test/hidden.cjs).
+export const hidden = ["-r", join(desktop, "test/hidden.cjs")];
+
 export const fakeBackend = [python, join(desktop, "test/fake_backend.py")];
 // The real backend, reading its data from the scratch home's <HEARTH_HOME>/profile.json, which names a new, empty knowledge base.
 export function realBackend(dir: string): string[] {
@@ -64,8 +67,8 @@ export async function openApp(t: TestContext, home: Scratch, backend: string[] |
   const env = { ...options.env, ...(options.answers ? { FAKE_DIALOGS: JSON.stringify(options.answers) } : {}) };
   const app = await _electron.launch({
     executablePath: electronPath as unknown as string,
-    // Loaded before the app's own code, as Playwright loads its own, so even dialogs shown at startup are the stub's.
-    args: options.answers ? ["-r", join(desktop, "test/dialogs.cjs"), desktop] : [desktop],
+    // Loaded before the app's own code, as Playwright loads its own, so even windows and dialogs shown at startup are the stubs'.
+    args: [...hidden, ...(options.answers ? ["-r", join(desktop, "test/dialogs.cjs")] : []), desktop],
     cwd: options.cwd,
     env: {
       PATH: "/usr/bin:/bin", HOME: join(home.dir, "home"), HEARTH_HOME: join(home.dir, "hearth"), PYTHONPATH: join(repo, "src"),
@@ -84,13 +87,15 @@ export async function openApp(t: TestContext, home: Scratch, backend: string[] |
   // Quit as the person would, so the app stops its own backend; a hung quit is killed and fails the test instead.
   let state = "";
   t.after(async () => {
-    state = await app.evaluate(({ app, BrowserWindow }) => JSON.stringify({ ready: app.isReady(), lock: app.hasSingleInstanceLock(),
-      windows: BrowserWindow.getAllWindows().map((w) => w.webContents.getURL().slice(0, 60)), userData: app.getPath("userData") })).catch((error) => String(error));
+    // Capped: an app that never answers would otherwise hang here, before the quit below can time out and kill it.
+    state = await within(app.evaluate(({ app, BrowserWindow }) => JSON.stringify({ ready: app.isReady(), lock: app.hasSingleInstanceLock(),
+      windows: BrowserWindow.getAllWindows().map((w) => w.webContents.getURL().slice(0, 60)), userData: app.getPath("userData") })).catch((error) => String(error)),
+      5_000, "the main process did not answer within 5 seconds");
     if (process.env.CI) state += "\n" + execFileSync("ps", ["-o", "pid,ppid,etime,command", "-ax"], { encoding: "utf8" }).split("\n").filter((line) => /python|hearth/i.test(line)).join("\n");
   });
   t.after(async () => {
     if (child.exitCode !== null || child.signalCode !== null) return;  // The test quit it already.
-    const closed = await Promise.race([app.close().then(() => true), pause(15_000).then(() => false)]);
+    const closed = await within(app.close().then(() => true), 15_000, false);
     if (!closed) child.kill("SIGKILL");
     if (process.env.CI) {  // CI only shows what is printed.
       const log = existsSync(home.log) ? readFileSync(home.log, "utf8") : "(no backend log)";
@@ -147,3 +152,13 @@ export function seedTask(home: Scratch, task: Record<string, unknown>): void {
 }
 
 export const pause = (ms: number) => new Promise((done) => setTimeout(done, ms));
+
+// Races a promise against a cleared timer so fast exits never keep the Node test process alive for ms.
+export async function within<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([promise, new Promise<T>((done) => { timer = setTimeout(() => done(fallback), ms); })]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
