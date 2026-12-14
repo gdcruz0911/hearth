@@ -31,7 +31,7 @@ from .runtime import (
 from .service import HearthService
 from .store import NewerDatabaseError, SQLiteStore, current_database_problem
 from .web import HearthWebServer, _document_payload
-from .workbench import projects, sessions, usage
+from .workbench import projects, sessions, transcript, usage
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -234,6 +234,7 @@ def _run(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
                 print("The Hearth app that started this backend has already quit.\nNext: open the Hearth app again", file=sys.stderr)
                 return 1
             server = HearthWebServer(service, port=0 if args.desktop else args.port or 8765,
+                                     workbench_transcript=transcript.read,
                                      workbench_sessions=sessions, workbench_projects=projects)
             signal.signal(signal.SIGTERM, lambda signum, frame: server.request_stop())
             if args.desktop:

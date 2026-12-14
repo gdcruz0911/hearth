@@ -254,6 +254,19 @@ class SessionEndpointTests(unittest.TestCase):
                                  ("queue", "s", "Next", "send-0003", "opus", "low", [{"name": "b.png", "data_base64": "Yg=="}]), ("unqueue", "s"),
                                  ("archive", "s", True)])
 
+    def test_the_transcript_route_passes_conversation_run_and_offset_and_rejects_other_shapes(self) -> None:
+        calls = []
+        app = HearthWebApplication(self.service, "token", workbench_transcript=lambda *args: calls.append(args) or {"items": []})
+
+        ask = signed_in(app)
+        ok = ask("GET", "/api/workbench/transcript/20260930-120000/01-session-claude/42")
+        bad = ask("GET", "/api/workbench/transcript/20260930-120000/01-session-claude/x")
+        unknown = signed_in(HearthWebApplication(self.service, "token", workbench_transcript=lambda *args: None))(
+            "GET", "/api/workbench/transcript/20260930-120000/01-session-claude/0")
+
+        self.assertEqual((ok.status, calls), (200, [("20260930-120000", "01-session-claude", 42)]))
+        self.assertEqual((bad.status, unknown.status), (400, 404))
+
 
 class ProjectEndpointTests(unittest.TestCase):
     """The settings drawer's projects API: behind the session, token, and Origin checks, with refusals that say what to do."""

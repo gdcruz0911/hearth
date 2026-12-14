@@ -83,11 +83,13 @@ class HearthWebApplication:
         service: HearthService,
         capability_token: str,
         choose_file: Callable[[], Path] = None,
+        workbench_transcript: Callable[[str, str, int], Mapping[str, Any] | None] | None = None,
         workbench_sessions: Any = None,
         workbench_projects: Any = None,
     ):
         self._service = service
         # Passed in by the CLI composition root so this module never imports the workbench.
+        self._workbench_transcript = workbench_transcript
         self._workbench_sessions = workbench_sessions
         self._workbench_projects = workbench_projects
         self._launch_token = capability_token
@@ -194,6 +196,16 @@ class HearthWebApplication:
             return self._json_response(_health_payload(self._service.collection_health()))
         if relative_path == "api/documents":
             return self._json_response({"documents": [_document_payload(item) for item in self._service.list_documents()]})
+        if relative_path.startswith("api/workbench/transcript/"):
+            if self._workbench_transcript is None:
+                return self._json_error(HTTPStatus.NOT_FOUND, "The workbench is not connected to this interface.")
+            parts = relative_path.removeprefix("api/workbench/transcript/").split("/")
+            if len(parts) != 3 or not parts[2].isdigit():
+                return self._json_error(HTTPStatus.BAD_REQUEST, "Ask for a transcript as conversation/run/offset.")
+            found = self._workbench_transcript(parts[0], parts[1], int(parts[2]))
+            if found is None:
+                return self._json_error(HTTPStatus.NOT_FOUND, "No such conversation.")
+            return self._json_response(found)
         if relative_path.startswith("api/documents/"):
             document_id = _document_id(relative_path.removeprefix("api/documents/"))
             inspection = self._service.inspect_document(document_id)
