@@ -33,7 +33,7 @@ test("the installed runtime starts in isolated mode from a scrubbed environment,
   writeFileSync(join(decoy, "__init__.py"), "raise SystemExit('the decoy hearth was imported')\n");
   const { app } = await openApp(t, home, null, { env: { HEARTH_RUNTIME: root, PYTHONPATH: join(home.dir, "decoy") } });
 
-  await windowShowing(app, "Hub");
+  await windowShowing(app, "Conversations");
 
   const started = readFileSync(calls, "utf8").trim().split("\n").at(-1)!;
   assert.match(started, new RegExp(`^-I -m hearth\\.cli --profile ${join(home.dir, "hearth/profile.json")} web --desktop`));

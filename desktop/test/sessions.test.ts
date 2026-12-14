@@ -268,11 +268,11 @@ test("leaving Sessions while its first list is loading never pulls the keeper ba
   await page.reload();
   await page.waitForFunction(() => Boolean((window as unknown as { release?: () => void }).release));
   await page.evaluate(() => {
-    window.location.hash = "#/tasks";
-    (window as unknown as { release: () => void }).release();  // The reply lands before the hashchange event for Tasks.
+    window.location.hash = "#/attention";
+    (window as unknown as { release: () => void }).release();  // The reply lands before the hashchange event for the Inbox.
   });
   await new Promise((done) => setTimeout(done, 500));
-  assert.equal(await page.evaluate(() => window.location.hash), "#/tasks");
+  assert.equal(await page.evaluate(() => window.location.hash), "#/attention");
 });
 
 test("closing the window with a draft that fails to save asks first, and keeps the window by default", async (t) => {

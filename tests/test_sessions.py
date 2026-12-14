@@ -1,10 +1,8 @@
-"""Direct sessions (ADR-0041): create, send, resume, stop, recover, and the guards that keep them out of task commands."""
+"""Direct sessions (ADR-0041): create, send, resume, stop, and recover."""
 
 from __future__ import annotations
 
 import base64
-import contextlib
-import io
 import json
 import os
 import shutil
@@ -14,12 +12,11 @@ import sys
 import tempfile
 import threading
 import time
+import unittest
 from pathlib import Path
 from unittest import mock
 
-from hearth.cli import main
-from hearth.workbench import sessions, stats, tasks, transcript, usage
-from test_tasks import TaskTestCase, git
+from hearth.workbench import runner, sessions, transcript, usage
 
 # A stand-in for both CLIs: it logs how it was called, then prints that CLI's events. FAKE_SESSION picks the
 # scenario: reply (default), hang (some partial text, then waits to be stopped), detach (hang after starting work in its
@@ -190,42 +187,143 @@ emit({"event": "result", "result": {"conversation_id": conversation, "status": "
 REPORT = usage.report
 
 
-class SessionTestCase(TaskTestCase):
+# Git's automatic maintenance can run detached after a commit and still be writing .git/objects when a test's folder is
+# removed, which failed CI once with "Directory not empty" (2026-10-08).
+GIT_QUIET = {"GIT_CONFIG_COUNT": "2", "GIT_CONFIG_KEY_0": "gc.auto", "GIT_CONFIG_VALUE_0": "0",
+             "GIT_CONFIG_KEY_1": "maintenance.auto", "GIT_CONFIG_VALUE_1": "false"}
+
+
+def git(repo: Path, *args: str) -> str:
+    return subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True, text=True).stdout
+
+
+def working_in(folder: Path) -> set[int]:
+    """Processes whose working folder is inside the folder, by Hearth's own check; raises when processes could not be listed,
+    so an empty answer always means none."""
+    cleanup = runner._cleanup()
+    found = set(runner._in_folder(folder, 0, cleanup))
+    if cleanup["unchecked"]:
+        raise RuntimeError("could not list processes")
+    return found
+
+
+class SessionTestCase(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        # Built once per class: each test copies this repo instead of running git init and commit, and shares the fake CLIs,
+        # which only read their environment and write under the test's own HOME.
+        template = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(template.cleanup)
+        root = Path(template.name)
+        cls.template_repo = root / "project"
+        cls.template_repo.mkdir()
+        with mock.patch.dict(os.environ, GIT_QUIET):
+            git(cls.template_repo, "init", "-q", "-b", "main")
+            git(cls.template_repo, "config", "user.email", "person@example.com")
+            git(cls.template_repo, "config", "user.name", "Person")
+            (cls.template_repo / ".gitignore").write_text("AGENTS.md\n.venv/\n", encoding="utf-8")
+            (cls.template_repo / "README.md").write_text("# Project\n", encoding="utf-8")
+            git(cls.template_repo, "add", "-A")
+            git(cls.template_repo, "commit", "-q", "-m", "init")
+        (cls.template_repo / "AGENTS.md").write_text("Run the check.\n", encoding="utf-8")
+        cls.bin_dir = root / "bin"
+        cls.bin_dir.mkdir()
+        for name, script in (("claude", FAKE), ("codex", FAKE), ("agy", FAKE_AGY)):
+            (cls.bin_dir / name).write_text(f"#!{sys.executable}\n{script}", encoding="utf-8")
+            (cls.bin_dir / name).chmod(0o755)
+
     def setUp(self) -> None:
-        super().setUp()
-        bin_dir = self.home / "bin"
-        bin_dir.mkdir()
-        for name in ("claude", "codex"):
-            (bin_dir / name).write_text(f"#!{sys.executable}\n{FAKE}", encoding="utf-8")
-            (bin_dir / name).chmod(0o755)
+        self.temporary_directory = tempfile.TemporaryDirectory()
+        self.home = Path(self.temporary_directory.name)
+        self.repo = self.home / "project"
+        shutil.copytree(self.template_repo, self.repo, symlinks=True)
+        bin_dir = self.bin_dir
         # The real templates with only the program replaced, so the resume and partial-message edits act on the real flags.
-        # The tables are restored by the parent's patches.
-        for table, real in ((tasks.PROVIDERS, PROVIDERS), (tasks.REVIEWERS, REVIEWERS)):
-            for name in ("claude", "codex"):
-                table[name] = [str(bin_dir / name), *real[name][1:]]
-        conversation = mock.patch.dict(sessions.CONVERSATION, {"claude": [str(bin_dir / "claude"), *CONVERSATION["claude"][1:]]})
-        conversation.start()
-        self.addCleanup(conversation.stop)
-        full = mock.patch.dict(sessions.FULL_ACCESS, {name: [str(bin_dir / name), *FULL_ACCESS[name][1:]] for name in ("claude", "codex")})
-        full.start()
-        self.addCleanup(full.stop)
-        (bin_dir / "agy").write_text(f"#!{sys.executable}\n{FAKE_AGY}", encoding="utf-8")
-        (bin_dir / "agy").chmod(0o755)
-        gemini = mock.patch.dict(sessions.GEMINI, {mode: [str(bin_dir / "agy"), *GEMINI[mode][1:]] for mode in GEMINI})
-        gemini.start()
-        self.addCleanup(gemini.stop)
+        # Every agent a conversation can reach is a fake, so no test launches a real CLI or spends the keeper's quota.
+        fake_agy = [sys.executable, str(Path(__file__).with_name("fake_agent.py")), "--as", "antigravity", "{options}"]
+        patches = [
+            mock.patch.dict(os.environ, {**GIT_QUIET, "HOME": str(self.home)}),
+            mock.patch.dict(runner.PROVIDERS, {**{name: [str(bin_dir / name), *PROVIDERS[name][1:]] for name in ("claude", "codex")},
+                                               "antigravity": fake_agy}),
+            mock.patch.dict(runner.REVIEWERS, {**{name: [str(bin_dir / name), *REVIEWERS[name][1:]] for name in ("claude", "codex")},
+                                               "antigravity": fake_agy}),
+            mock.patch.object(usage, "report", return_value=[]),
+            mock.patch.dict(sessions.CONVERSATION, {"claude": [str(bin_dir / "claude"), *CONVERSATION["claude"][1:]]}),
+            mock.patch.dict(sessions.FULL_ACCESS, {name: [str(bin_dir / name), *FULL_ACCESS[name][1:]] for name in ("claude", "codex")}),
+            mock.patch.dict(sessions.GEMINI, {mode: [str(bin_dir / "agy"), *GEMINI[mode][1:]] for mode in GEMINI}),
+            mock.patch.dict(sessions._catalog, clear=True),  # Each test reads its own fake's catalog.
+            mock.patch.object(sessions, "_quitting", False),  # stop_all sets it for good, as the backend then exits.
+        ]
+        for patch in patches:
+            patch.start()
+            self.addCleanup(patch.stop)
+        os.environ.pop("HEARTH_TASK", None)  # Restored by the patch; set when an agent runs this suite inside a task.
+        os.environ.pop("HEARTH_HOME", None)  # Restored by the patch; a set HEARTH_HOME would move these records.
         self.write_projects(check="true", providers=("claude", "codex", "antigravity"))
-        catalog = mock.patch.dict(sessions._catalog, clear=True)  # Each test reads its own fake's catalog.
-        catalog.start()
-        self.addCleanup(catalog.stop)
-        quitting = mock.patch.object(sessions, "_quitting", False)  # stop_all sets it for good, as the backend then exits.
-        quitting.start()
-        self.addCleanup(quitting.stop)
 
     def tearDown(self) -> None:
         self.report_failure()  # Before stopping, so it shows what the failure left running.
         sessions.stop_all()  # Before the folder goes, so every turn records its end in it.
-        super().tearDown()
+        # A run's tracker polls ps until it sees its agent gone; one left polling into the next test calls whatever that test
+        # patched in for _processes, taking a call the test counted on (2026-12-09 flake).
+        deadline = time.monotonic() + 5
+        trackers = [thread for thread in threading.enumerate() if thread.name.endswith("(_record_below)")]
+        for tracker in trackers:
+            tracker.join(max(0, deadline - time.monotonic()))
+        self.temporary_directory.cleanup()
+        self.assertFalse([tracker for tracker in trackers if tracker.is_alive()], "A run's tracker outlived its test.")
+
+    def report_failure(self) -> None:
+        """After a failure, before cleanup ends anything: each task's runs and the processes that matter to them, by ID, group,
+        and state only. Never environments or command lines, which can hold credentials or prompts."""
+        result = getattr(getattr(self, "_outcome", None), "result", None)  # None under debug(), which records nothing.
+        # tearDown runs as its own part, so the test's success is read from what it recorded.
+        failed = result is not None and any(test is self or getattr(test, "test_case", None) is self for test, _ in result.failures + result.errors)
+        if not failed or getattr(self, "_reported", False):
+            return
+        self._reported = True
+        lines = [f"--- {self.id()} failed; what it left ---"]
+        try:
+            runs = []
+            for path in sorted(runner._home().glob("tasks/*/task.json")):
+                task = json.loads(path.read_text(encoding="utf-8"))
+                lines.append(f"task {task['id']} kind={task.get('kind', 'task')} status={task['status']}")
+                for run in task["runs"]:
+                    if not run.get("finished"):  # A finished run's ID may be another process's by now.
+                        runs.append(run.get("pid"))
+                    lines.append("  run " + " ".join(f"{key}={run.get(key)}" for key in (
+                        "dir", "pid", "exit_code", "outcome", "stopped_by", "finished", "left_running", "left_in_folder", "cleanup_unchecked")))
+            rows = {}
+            for line in subprocess.run(["ps", "-Ao", "pid=,ppid=,pgid=,stat="], capture_output=True, text=True).stdout.splitlines():
+                pid, ppid, pgid, stat = line.split()
+                rows[int(pid)] = (int(ppid), int(pgid), stat)
+            relevant, todo = set(), [pid for pid in runs if pid in rows]
+            while todo:  # Each run's process, everything below it, and everything in its group.
+                pid = todo.pop()
+                if pid not in relevant:
+                    relevant.add(pid)
+                    todo += [child for child, row in rows.items() if row[0] == pid or row[1] == pid]
+            try:
+                relevant |= working_in(self.home) & rows.keys()  # And what still works in the test's folder, as escaped commands do.
+            except RuntimeError:
+                lines.append("(could not list what works in the test's folder)")
+            lines += ["process pid ppid pgid stat"] + [f"process {pid} {rows[pid][0]} {rows[pid][1]} {rows[pid][2]}" for pid in sorted(relevant)]
+        except Exception as error:  # A report that cannot be made must not hide the failure it reports.
+            lines.append(f"(could not report: {type(error).__name__})")
+        print("\n".join(lines), file=sys.stderr)
+
+    def write_projects(self, check: str, providers: tuple[str, ...] = ("claude",)) -> None:
+        config = self.home / ".hearth/projects.json"
+        config.parent.mkdir(parents=True, exist_ok=True)
+        config.write_text(json.dumps({"demo": {"path": str(self.repo), "check": check, "providers": list(providers)}}), encoding="utf-8")
+
+    def only_task_by_id(self, task_id: str) -> dict:
+        return json.loads((self.home / ".hearth/tasks" / task_id / "task.json").read_text(encoding="utf-8"))
+
+    def only_task(self) -> dict:
+        (task_dir,) = (self.home / ".hearth/tasks").iterdir()
+        return json.loads((task_dir / "task.json").read_text(encoding="utf-8"))
+
 
     def calls(self) -> list[dict]:
         path = self.home / ".fake-session-calls.jsonl"
@@ -249,7 +347,7 @@ class SessionTestCase(TaskTestCase):
         launcher = subprocess.run([sys.executable, "-c", f"import subprocess; print(subprocess.Popen({command!r}, start_new_session=True, "
                                    "stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).pid)"], capture_output=True, text=True, check=True)
         pid = int(launcher.stdout)
-        self.addCleanup(lambda: tasks._alive(pid) and os.kill(pid, 9))
+        self.addCleanup(lambda: runner._alive(pid) and os.kill(pid, 9))
         return pid
 
     def started(self, session_id: str) -> None:
@@ -270,7 +368,7 @@ DETACHED = (
     "time.sleep(60)\n"
 )
 FAKE = FAKE.replace("DETACHED", repr(DETACHED))
-PROVIDERS, REVIEWERS = dict(tasks.PROVIDERS), dict(tasks.REVIEWERS)  # Taken at import, before any test patches the tables.
+PROVIDERS, REVIEWERS = dict(runner.PROVIDERS), dict(runner.REVIEWERS)  # Taken at import, before any test patches the tables.
 CONVERSATION, FULL_ACCESS, GEMINI = dict(sessions.CONVERSATION), dict(sessions.FULL_ACCESS), dict(sessions.GEMINI)
 
 
@@ -450,7 +548,7 @@ class SessionTests(SessionTestCase):
         self.assertEqual(sessions.listing()["options"]["projects"], {})
 
     def real_usage(self) -> None:
-        patch = mock.patch.object(usage, "report", REPORT)  # TaskTestCase stubs it to nothing; these tests read the real files.
+        patch = mock.patch.object(usage, "report", REPORT)  # setUp stubs it to nothing; these tests read the real files.
         patch.start()
         self.addCleanup(patch.stop)
 
@@ -460,7 +558,7 @@ class SessionTests(SessionTestCase):
         samples.parent.mkdir(parents=True, exist_ok=True)
         samples.write_text(line + "\n", encoding="utf-8")
 
-    def test_a_conversation_sends_at_full_usage_while_a_task_is_refused(self) -> None:
+    def test_a_conversation_sends_at_full_usage(self) -> None:
         window = {"used_percentage": 100, "resets_at": time.time() + 3600}  # A future reset: an expired window reads as no data.
         self.write_claude_usage(json.dumps({"rate_limits": {"five_hour": window, "seven_day": window}}))
         self.assertEqual([row["five_hour"] for row in sessions.listing()["usage"] if row["provider"] == "claude"], [100])
@@ -469,12 +567,6 @@ class SessionTests(SessionTestCase):
         sessions.send(session_id, "Say hello", "send-0001")
         self.settled(session_id)
         self.assertEqual(len(self.calls()), 1)
-
-        errors = io.StringIO()
-        with contextlib.redirect_stderr(errors):
-            refused = main(["task", "new", "demo", "Add hello.txt"])
-        self.assertEqual(refused, 1)
-        self.assertIn("claude is at 90% or more of a plan limit", errors.getvalue())
 
     def test_usage_without_a_sample_is_listed_as_missing_and_not_as_zero(self) -> None:
         self.real_usage()
@@ -602,13 +694,13 @@ class SessionTests(SessionTestCase):
 
     def test_a_turn_being_settled_reads_as_running_not_interrupted(self) -> None:
         session_id = self.new()
-        seen, parse = [], tasks.parse_events
+        seen, parse = [], runner.parse_events
 
         def parsed(*args, **kwargs):
             seen.append(sessions.detail(session_id)["status"])  # What a poll is told after the CLI exits, before its end is recorded.
             return parse(*args, **kwargs)
 
-        with mock.patch.object(tasks, "parse_events", parsed):
+        with mock.patch.object(runner, "parse_events", parsed):
             sessions.send(session_id, "Say hello", "send-0001")
             self.settled(session_id)
 
@@ -629,14 +721,14 @@ class SessionTests(SessionTestCase):
         session_id = self.new()
         sessions.send(session_id, "Wait", "send-0001")
         self.started(session_id)
-        pid = tasks._read(self.home / ".hearth/tasks" / session_id)["runs"][-1]["pid"]
+        pid = runner._read(self.home / ".hearth/tasks" / session_id)["runs"][-1]["pid"]
 
         sessions.stop(session_id, "01-session-claude")
         again = sessions.stop(session_id, "01-session-claude")  # Stopping twice is harmless.
 
         turn = sessions.detail(session_id)["turns"][0]
         self.assertEqual((turn["outcome"], turn["stopped_by"], again["status"]), ("cancelled", "keeper", "cancelled"))
-        self.assertFalse(tasks._alive(pid))
+        self.assertFalse(runner._alive(pid))
         items = transcript.read(session_id, turn["dir"], 0)["items"]
         self.assertIn({"kind": "delta", "text": "Hel"}, items)
         self.assertEqual(self.only_task()["status"], "done")  # Ready for the next message, and never blocks an update.
@@ -662,7 +754,7 @@ class SessionTests(SessionTestCase):
         sessions.stop(session_id, "01-session-codex")
 
         self.assertEqual(sessions.detail(session_id)["turns"][0]["outcome"], "cancelled")
-        self.assertEqual([pid for pid in work if tasks._alive(pid)], [])
+        self.assertEqual([pid for pid in work if runner._alive(pid)], [])
 
     def test_a_crashed_turns_chained_command_is_stopped_though_its_shell_hides_its_marker(self) -> None:
         os.environ["FAKE_SESSION"] = "chain"
@@ -671,23 +763,23 @@ class SessionTests(SessionTestCase):
         sessions.send(session_id, "Run the chain", "send-0001")
         self.started(session_id)
         child = self.home / ".fake-child"
-        run = tasks._read(task_dir)["runs"][-1]
+        run = runner._read(task_dir)["runs"][-1]
         for _ in range(200):
             recorded = Path(run["descendants"]).read_text(encoding="utf-8") if Path(run["descendants"]).exists() else ""
             if child.exists() and child.read_text(encoding="utf-8") and f"{child.read_text(encoding='utf-8')} " in recorded:
                 break
             time.sleep(0.05)
         wrapper = int(child.read_text(encoding="utf-8"))
-        self.addCleanup(lambda: tasks._alive(wrapper) and os.kill(wrapper, 9))
+        self.addCleanup(lambda: runner._alive(wrapper) and os.kill(wrapper, 9))
         os.kill(run["pid"], signal.SIGKILL)
         self.settled(session_id)
 
-        tasks._stop_pid(run, tasks._read(task_dir)["worktree"])  # What recovery does for a turn whose backend crashed with it.
+        runner._stop_pid(run, runner._read(task_dir)["worktree"])  # What recovery does for a turn whose backend crashed with it.
 
-        (Path(tasks._read(task_dir)["worktree"]) / "go").touch()  # Lets the chain's next command run, if its shell survived.
+        (Path(runner._read(task_dir)["worktree"]) / "go").touch()  # Lets the chain's next command run, if its shell survived.
         time.sleep(1)
-        self.assertFalse(tasks._alive(wrapper))
-        self.assertFalse((Path(tasks._read(task_dir)["worktree"]) / "ran-after").exists())
+        self.assertFalse(runner._alive(wrapper))
+        self.assertFalse((Path(runner._read(task_dir)["worktree"]) / "ran-after").exists())
 
     def test_stop_ends_the_agents_work_before_the_agent_so_an_agent_waiting_for_it_exits_at_once(self) -> None:
         os.environ["FAKE_SESSION"] = "detach-wait"
@@ -699,7 +791,7 @@ class SessionTests(SessionTestCase):
         sessions.stop(session_id, "01-session-codex")
 
         self.assertLess(time.monotonic() - started, 4)  # Within the polite wait, so the agent was not forced.
-        self.assertEqual([pid for pid in work if tasks._alive(pid)], [])
+        self.assertEqual([pid for pid in work if runner._alive(pid)], [])
 
     def test_quitting_also_ends_work_the_agent_started_in_another_session(self) -> None:
         os.environ["FAKE_SESSION"] = "detach"
@@ -709,21 +801,21 @@ class SessionTests(SessionTestCase):
 
         sessions.stop_all()
 
-        self.assertEqual([pid for pid in work if tasks._alive(pid)], [])
+        self.assertEqual([pid for pid in work if runner._alive(pid)], [])
 
     def test_a_stop_that_cannot_end_the_agents_work_says_so(self) -> None:
         os.environ["FAKE_SESSION"] = "detach"
         session_id = self.new("codex")
         sessions.send(session_id, "Run the check", "send-0001")
         work = self.detached(session_id)
-        self.addCleanup(lambda: [os.kill(pid, 9) for pid in work if tasks._alive(pid)])
+        self.addCleanup(lambda: [os.kill(pid, 9) for pid in work if runner._alive(pid)])
         kill = os.kill
 
         def refusing(pid: int, sig: int) -> None:
             if sig == signal.SIGKILL and pid in work:
                 raise PermissionError(pid)  # As a process of another user's would.
             kill(pid, sig)
-        with mock.patch.object(tasks.os, "kill", refusing):
+        with mock.patch.object(runner.os, "kill", refusing):
             sessions.stop(session_id, "01-session-codex")
 
         turn = sessions.detail(session_id)["turns"][0]
@@ -738,9 +830,9 @@ class SessionTests(SessionTestCase):
         sessions.stop(session_id, "01-session-codex")
 
         child = int((self.home / ".fake-child").read_text())
-        self.addCleanup(lambda: tasks._alive(child) and os.kill(child, 9))
+        self.addCleanup(lambda: runner._alive(child) and os.kill(child, 9))
         turn = sessions.detail(session_id)["turns"][0]
-        self.assertFalse(tasks._alive(child))
+        self.assertFalse(runner._alive(child))
         self.assertEqual((turn["outcome"], turn["left_running"], turn["left_in_folder"]), ("cancelled", None, None))
 
     def test_work_without_the_marker_left_in_the_folder_is_reported_not_stopped(self) -> None:
@@ -752,7 +844,7 @@ class SessionTests(SessionTestCase):
         sessions.stop(session_id, "01-session-codex")
 
         child = int((self.home / ".fake-child").read_text())
-        self.addCleanup(lambda: tasks._alive(child) and os.kill(child, 9))
+        self.addCleanup(lambda: runner._alive(child) and os.kill(child, 9))
         self.assertTrue(self.running(child))  # Hearth cannot tell it from the person's own work there, so it is left alone.
         turn = sessions.detail(session_id)["turns"][0]
         self.assertEqual(turn["left_in_folder"], [child], {key: turn[key] for key in ("left_running", "cleanup_unchecked", "started")})
@@ -767,21 +859,21 @@ class SessionTests(SessionTestCase):
                 break
             time.sleep(0.05)
         child = int(pid_file.read_text())
-        self.addCleanup(lambda: tasks._alive(child) and os.kill(child, 9))
+        self.addCleanup(lambda: runner._alive(child) and os.kill(child, 9))
 
         sessions.stop(session_id, "01-session-codex")
 
         for _ in range(40):  # Its parent is gone, so the system reaps it shortly after.
-            if not tasks._alive(child):
+            if not runner._alive(child):
                 break
             time.sleep(0.05)
-        self.assertFalse(tasks._alive(child))
+        self.assertFalse(runner._alive(child))
 
     def test_a_process_whose_start_time_changed_is_never_signalled(self) -> None:
         other = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
         self.addCleanup(lambda: (other.kill(), other.wait()))
-        listed = tasks._processes(tasks._cleanup())
-        processes = tasks._processes
+        listed = runner._processes(runner._cleanup())
+        processes = runner._processes
         calls = []
 
         def first_listing_from_before(cleanup: dict) -> dict:  # As if the listed process had exited and its ID been reused.
@@ -792,9 +884,9 @@ class SessionTests(SessionTestCase):
             if len(calls) == 1:
                 found[other.pid] = (*found[other.pid][:3], listed[other.pid][3] - 100)
             return found
-        cleanup = tasks._cleanup()
-        with mock.patch.object(tasks, "_processes", first_listing_from_before):
-            tasks._pause_and_end(lambda found: [other.pid] if len(calls) == 1 else [], cleanup)  # Listed only before the reuse.
+        cleanup = runner._cleanup()
+        with mock.patch.object(runner, "_processes", first_listing_from_before):
+            runner._pause_and_end(lambda found: [other.pid] if len(calls) == 1 else [], cleanup)  # Listed only before the reuse.
 
         state = subprocess.run(["ps", "-o", "stat=", "-p", str(other.pid)], capture_output=True, text=True).stdout
         self.assertIsNone(other.poll())
@@ -803,7 +895,7 @@ class SessionTests(SessionTestCase):
     def test_a_listing_that_fails_after_pausing_still_ends_what_was_paused(self) -> None:
         work = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"], start_new_session=True)
         self.addCleanup(lambda: (work.kill(), work.wait()))
-        processes = tasks._processes
+        processes = runner._processes
         calls = []
 
         def failing_from_the_third(cleanup: dict) -> dict | None:  # Listed, paused, then ps stops answering.
@@ -814,12 +906,12 @@ class SessionTests(SessionTestCase):
                 cleanup["unchecked"] = True
                 return None
             return processes(cleanup)
-        cleanup = tasks._cleanup()
-        with mock.patch.object(tasks, "_processes", failing_from_the_third):
-            tracker = threading.Thread(target=tasks._processes, args=(tasks._cleanup(),))  # As a tracker another test left polling.
+        cleanup = runner._cleanup()
+        with mock.patch.object(runner, "_processes", failing_from_the_third):
+            tracker = threading.Thread(target=runner._processes, args=(runner._cleanup(),))  # As a tracker another test left polling.
             tracker.start()
             tracker.join()
-            tasks._pause_and_end(lambda found: [work.pid], cleanup)
+            runner._pause_and_end(lambda found: [work.pid], cleanup)
 
         self.assertEqual(work.wait(timeout=5), -signal.SIGKILL)  # Ended, never left paused.
         self.assertTrue(cleanup["unchecked"])
@@ -829,24 +921,24 @@ class SessionTests(SessionTestCase):
                                env={**os.environb, b"HEARTH_TEST_ODD": b"\xff\xfe"})
         self.addCleanup(lambda: (odd.kill(), odd.wait()))
         time.sleep(0.2)
-        cleanup = tasks._cleanup()
+        cleanup = runner._cleanup()
 
-        found = tasks._processes(cleanup)
-        self.assertEqual(tasks._marked(found, "not-anyones", cleanup, None), [])
+        found = runner._processes(cleanup)
+        self.assertEqual(runner._marked(found, "not-anyones", cleanup, None), [])
         self.assertFalse(cleanup["unchecked"])
 
     def test_recovery_does_not_force_a_process_that_stopped_being_the_turn(self) -> None:
         stubborn = self.orphan("import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(60)")
         time.sleep(0.3)  # Ignoring SIGTERM before it is sent.
-        run = {"pid": stubborn, "pid_identity": tasks._identity(stubborn), "started": tasks._now(), "marker": None}
-        identity = tasks._identity
+        run = {"pid": stubborn, "pid_identity": runner._identity(stubborn), "started": runner._now(), "marker": None}
+        identity = runner._identity
         calls = []
 
         def changed_after_the_first(pid: int) -> str | None:  # As if it exited during the polite wait and its ID was reused.
             calls.append(pid)
             return identity(pid) if len(calls) <= 2 else "another process"
-        with mock.patch.object(tasks, "_identity", changed_after_the_first):
-            tasks._stop_pid(run, "")
+        with mock.patch.object(runner, "_identity", changed_after_the_first):
+            runner._stop_pid(run, "")
 
         self.assertTrue(self.running(stubborn))  # The force was not sent to what might be someone else.
 
@@ -854,18 +946,18 @@ class SessionTests(SessionTestCase):
         # The turn's own process object, already reaped by its watcher, still names the turn's ID, which a replacement now
         # holds: a leader of its own group, started later than the turn recorded, with a command in another group below it.
         turn = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(0.5)"], start_new_session=True)
-        recorded = tasks._identity(turn.pid).split(None, 1)[1]  # Its start time.
+        recorded = runner._identity(turn.pid).split(None, 1)[1]  # Its start time.
         turn.wait()
         time.sleep(1.1)  # A reused ID belongs to a process started later; ps shows start times to the second.
         replacement = subprocess.Popen([sys.executable, "-c", "import subprocess, sys, time; child = subprocess.Popen([sys.executable, '-c', "
                                         "'import time; time.sleep(60)'], start_new_session=True); print(child.pid, flush=True); time.sleep(60)"],
                                        stdout=subprocess.PIPE, text=True, start_new_session=True)
         child = int(replacement.stdout.readline())
-        self.addCleanup(lambda: (tasks._alive(child) and os.kill(child, 9), replacement.kill(), replacement.wait(), replacement.stdout.close()))
+        self.addCleanup(lambda: (runner._alive(child) and os.kill(child, 9), replacement.kill(), replacement.wait(), replacement.stdout.close()))
         turn.pid = replacement.pid  # The reuse itself cannot be arranged, so the reaped turn is pointed at the replacement.
-        run = {"pid": replacement.pid, "pid_identity": f"{replacement.pid} {recorded}", "started": tasks._now(), "marker": None}
+        run = {"pid": replacement.pid, "pid_identity": f"{replacement.pid} {recorded}", "started": runner._now(), "marker": None}
 
-        cleanup = tasks._stop(turn, run, "")
+        cleanup = runner._stop(turn, run, "")
 
         self.assertTrue(self.running(child))  # Not the turn's command: its ancestry runs through a process that is not the turn.
         self.assertIsNone(replacement.poll())  # Nor was the replacement's group signalled.
@@ -878,10 +970,10 @@ class SessionTests(SessionTestCase):
             with self.subTest(identity_shown=shown):
                 agent = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], start_new_session=True)
                 self.addCleanup(lambda agent=agent: (agent.kill(), agent.wait()))
-                run = {"pid": agent.pid, "pid_identity": None, "started": tasks._now(), "marker": None}
+                run = {"pid": agent.pid, "pid_identity": None, "started": runner._now(), "marker": None}
                 started = time.monotonic()
-                with mock.patch.object(tasks, "_identity", tasks._identity if shown else lambda pid: None):
-                    cleanup = tasks._stop(agent, run, "")
+                with mock.patch.object(runner, "_identity", runner._identity if shown else lambda pid: None):
+                    cleanup = runner._stop(agent, run, "")
                 self.assertLess(time.monotonic() - started, 4)
                 if shown:
                     self.assertEqual((agent.returncode, cleanup["refused"]), (-signal.SIGTERM, []))
@@ -893,11 +985,11 @@ class SessionTests(SessionTestCase):
         session_id = self.new()
         sessions.send(session_id, "Hi", "send-0001")
         self.started(session_id)
-        agent = tasks._read(self.home / ".hearth/tasks" / session_id)["runs"][-1]["pid"]
+        agent = runner._read(self.home / ".hearth/tasks" / session_id)["runs"][-1]["pid"]
         started = time.monotonic()
 
         # Neither its identity nor its marker shows it is the turn, as for a program whose environment macOS hides.
-        with mock.patch.object(tasks, "_identity", return_value="another process"), mock.patch.object(tasks, "_marked", return_value=[]):
+        with mock.patch.object(runner, "_identity", return_value="another process"), mock.patch.object(runner, "_marked", return_value=[]):
             sessions.stop(session_id, "01-session-claude")
 
         self.assertLess(time.monotonic() - started, 10)  # Not waiting on a turn it could not stop.
@@ -910,16 +1002,16 @@ class SessionTests(SessionTestCase):
         work = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"], cwd=folder)
         self.addCleanup(lambda: (work.kill(), work.wait()))
         time.sleep(0.2)
-        processes = tasks._processes
-        started = processes(tasks._cleanup())[work.pid][3]
+        processes = runner._processes
+        started = processes(runner._cleanup())[work.pid][3]
 
         def a_second_early(cleanup: dict) -> dict | None:  # As Linux's ps can report, from a boot time rounded down.
             found = processes(cleanup)
             return found and {pid: (*row[:3], row[3] - 1) for pid, row in found.items()}
         run = {"started": time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime(started)),  # The same second by the wall clock.
                "pid_identity": "1 " + time.strftime("%a %b %d %H:%M:%S %Y", time.localtime(started - 1))}  # As ps showed the agent.
-        with mock.patch.object(tasks, "_processes", a_second_early):
-            found = tasks._in_folder(folder, tasks._started(run), tasks._cleanup())
+        with mock.patch.object(runner, "_processes", a_second_early):
+            found = runner._in_folder(folder, runner._started(run), runner._cleanup())
 
         self.assertEqual(found, [work.pid])
 
@@ -928,11 +1020,11 @@ class SessionTests(SessionTestCase):
         session_id = self.new("codex")
         sessions.send(session_id, "Run the check", "send-0001")
         work = self.detached(session_id)
-        self.addCleanup(lambda: [os.kill(pid, 9) for pid in work if tasks._alive(pid)])
+        self.addCleanup(lambda: [os.kill(pid, 9) for pid in work if runner._alive(pid)])
 
         def failing(cleanup: dict) -> None:
             cleanup["unchecked"] = True
-        with mock.patch.object(tasks, "_processes", failing):
+        with mock.patch.object(runner, "_processes", failing):
             sessions.stop(session_id, "01-session-codex")
 
         turn = sessions.detail(session_id)["turns"][0]
@@ -943,7 +1035,7 @@ class SessionTests(SessionTestCase):
         session_id = self.new()
         sessions.send(session_id, "Wait", "send-0001")
         self.started(session_id)
-        pid = tasks._read(self.home / ".hearth/tasks" / session_id)["runs"][-1]["pid"]
+        pid = runner._read(self.home / ".hearth/tasks" / session_id)["runs"][-1]["pid"]
         other_home = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, other_home, True)
         shutil.copytree(self.home / ".hearth/tasks" / session_id, other_home / ".hearth/tasks" / session_id)
@@ -959,7 +1051,7 @@ class SessionTests(SessionTestCase):
         finally:
             os.environ["HOME"] = home
 
-        self.assertIsNone(tasks._read(other_home / ".hearth/tasks" / session_id)["runs"][-1]["finished"])
+        self.assertIsNone(runner._read(other_home / ".hearth/tasks" / session_id)["runs"][-1]["finished"])
         self.assertEqual(sessions.detail(session_id)["turns"][0]["outcome"], "failed")
 
     def test_stopping_one_conversation_leaves_the_other_and_its_work_running(self) -> None:
@@ -968,11 +1060,11 @@ class SessionTests(SessionTestCase):
         sessions.send(stopped, "Run the check", "send-0001")
         sessions.send(running, "Run the check", "send-0002")
         stopped_work, running_work = self.detached(stopped), self.detached(running)
-        agent = tasks._read(self.home / ".hearth/tasks" / running)["runs"][-1]["pid"]
+        agent = runner._read(self.home / ".hearth/tasks" / running)["runs"][-1]["pid"]
 
         sessions.stop(stopped, "01-session-codex")
 
-        self.assertEqual([pid for pid in stopped_work if tasks._alive(pid)], [])
+        self.assertEqual([pid for pid in stopped_work if runner._alive(pid)], [])
         self.assertTrue(all(self.running(pid) for pid in [agent, *running_work]))
         self.assertEqual(sessions.detail(running)["status"], "running")
 
@@ -980,17 +1072,17 @@ class SessionTests(SessionTestCase):
         session_id = self.new()
         task_dir = self.home / ".hearth/tasks" / session_id
         orphan = self.orphan()
-        task = tasks._read(task_dir)
+        task = runner._read(task_dir)
         task["status"] = "running"
-        task["runs"].append({"dir": "01-session-claude", "role": "session", "provider": "claude", "model": "fake-model", "started": tasks._now(),
-                             "finished": None, "pid": orphan, "pid_identity": tasks._identity(orphan), "send_id": "send-0001", "message": "Hi"})
+        task["runs"].append({"dir": "01-session-claude", "role": "session", "provider": "claude", "model": "fake-model", "started": runner._now(),
+                             "finished": None, "pid": orphan, "pid_identity": runner._identity(orphan), "send_id": "send-0001", "message": "Hi"})
         (task_dir / "runs/01-session-claude").mkdir(parents=True)
-        tasks._write(task_dir, task)
+        runner._write(task_dir, task)
 
         sessions.recover()
 
         self.assertEqual(sessions.detail(session_id)["turns"][0]["outcome"], "interrupted")
-        self.assertFalse(tasks._alive(orphan))
+        self.assertFalse(runner._alive(orphan))
         self.assertEqual(self.calls(), [])
         sessions.send(session_id, "Hi", "send-0001")  # A retry of the interrupted send returns it, and is not run again.
         self.assertEqual(self.calls(), [])
@@ -1006,18 +1098,18 @@ class SessionTests(SessionTestCase):
                 break
             time.sleep(0.05)
         work.remove(orphan)
-        self.addCleanup(lambda: tasks._alive(work[0]) and os.kill(work[0], 9))
-        task = tasks._read(task_dir)
+        self.addCleanup(lambda: runner._alive(work[0]) and os.kill(work[0], 9))
+        task = runner._read(task_dir)
         task["status"] = "running"
-        task["runs"].append({"dir": "01-session-codex", "role": "session", "provider": "codex", "model": "fake-model", "started": tasks._now(),
-                             "finished": None, "pid": orphan, "pid_identity": tasks._identity(orphan), "send_id": "send-0001", "message": "Hi"})
+        task["runs"].append({"dir": "01-session-codex", "role": "session", "provider": "codex", "model": "fake-model", "started": runner._now(),
+                             "finished": None, "pid": orphan, "pid_identity": runner._identity(orphan), "send_id": "send-0001", "message": "Hi"})
         (task_dir / "runs/01-session-codex").mkdir(parents=True)
-        tasks._write(task_dir, task)
+        runner._write(task_dir, task)
 
         sessions.recover()
 
         self.assertEqual(sessions.detail(session_id)["turns"][0]["outcome"], "interrupted")
-        self.assertEqual([pid for pid in (orphan, *work) if tasks._alive(pid)], [])
+        self.assertEqual([pid for pid in (orphan, *work) if runner._alive(pid)], [])
 
     def test_recovery_records_work_it_could_not_stop(self) -> None:
         session_id = self.new("codex")
@@ -1030,20 +1122,20 @@ class SessionTests(SessionTestCase):
                 break
             time.sleep(0.05)
         work.remove(orphan)
-        self.addCleanup(lambda: tasks._alive(work[0]) and os.kill(work[0], 9))
-        task = tasks._read(task_dir)
+        self.addCleanup(lambda: runner._alive(work[0]) and os.kill(work[0], 9))
+        task = runner._read(task_dir)
         task["status"] = "running"
-        task["runs"].append({"dir": "01-session-codex", "role": "session", "provider": "codex", "model": "fake-model", "started": tasks._now(),
-                             "finished": None, "pid": orphan, "pid_identity": tasks._identity(orphan), "send_id": "send-0001", "message": "Hi"})
+        task["runs"].append({"dir": "01-session-codex", "role": "session", "provider": "codex", "model": "fake-model", "started": runner._now(),
+                             "finished": None, "pid": orphan, "pid_identity": runner._identity(orphan), "send_id": "send-0001", "message": "Hi"})
         (task_dir / "runs/01-session-codex").mkdir(parents=True)
-        tasks._write(task_dir, task)
+        runner._write(task_dir, task)
         kill = os.kill
 
         def refusing(pid: int, sig: int) -> None:
             if sig == signal.SIGKILL and pid == work[0]:
                 raise PermissionError(pid)
             kill(pid, sig)
-        with mock.patch.object(tasks.os, "kill", refusing):
+        with mock.patch.object(runner.os, "kill", refusing):
             sessions.recover()
 
         turn = sessions.detail(session_id)["turns"][0]
@@ -1051,7 +1143,7 @@ class SessionTests(SessionTestCase):
 
     def detached(self, session_id: str) -> list[int]:
         """The process IDs of the two processes the session's agent started outside its own session, once both run."""
-        worktree = Path(tasks._read(self.home / ".hearth/tasks" / session_id)["worktree"]).resolve()
+        worktree = Path(runner._read(self.home / ".hearth/tasks" / session_id)["worktree"]).resolve()
         log = self.home / ".fake-detached.jsonl"
         for _ in range(200):
             rows = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()] if log.exists() else []
@@ -1063,32 +1155,30 @@ class SessionTests(SessionTestCase):
 
     def running(self, pid: int) -> bool:
         """Still running as itself: listed, and neither ended but not yet reaped nor paused, which `_alive` cannot tell apart."""
-        return (tasks._processes(tasks._cleanup()) or {}).get(pid, (0, 0, "Z", 0))[2][:1] not in ("Z", "T")
+        return (runner._processes(runner._cleanup()) or {}).get(pid, (0, 0, "Z", 0))[2][:1] not in ("Z", "T")
 
     def test_recovery_leaves_a_turn_another_running_backend_owns(self) -> None:
         session_id, turn, owner = self.new(), self.orphan(), self.orphan()
         task_dir = self.home / ".hearth/tasks" / session_id
-        task = tasks._read(task_dir)
+        task = runner._read(task_dir)
         task["status"] = "running"
-        task["runs"].append({"dir": "01-session-claude", "role": "session", "provider": "claude", "model": "fake-model", "started": tasks._now(),
-                             "finished": None, "pid": turn, "pid_identity": tasks._identity(turn), "owner": owner,
-                             "owner_identity": tasks._identity(owner), "send_id": "send-0001", "message": "Hi"})
+        task["runs"].append({"dir": "01-session-claude", "role": "session", "provider": "claude", "model": "fake-model", "started": runner._now(),
+                             "finished": None, "pid": turn, "pid_identity": runner._identity(turn), "owner": owner,
+                             "owner_identity": runner._identity(owner), "send_id": "send-0001", "message": "Hi"})
         (task_dir / "runs/01-session-claude").mkdir(parents=True)
-        tasks._write(task_dir, task)
+        runner._write(task_dir, task)
 
         sessions.recover()
-        self.assertTrue(tasks._alive(turn))
-        self.assertEqual(tasks.dashboard_tasks()["sessions"], [{"id": session_id, "status": "running"}])  # An update sees it.
+        self.assertTrue(runner._alive(turn))
 
         os.kill(owner, 9)
         for _ in range(50):
-            if not tasks._alive(owner):
+            if not runner._alive(owner):
                 break
             time.sleep(0.1)
         sessions.recover()
-        self.assertFalse(tasks._alive(turn))
+        self.assertFalse(runner._alive(turn))
         self.assertEqual(sessions.detail(session_id)["turns"][0]["outcome"], "interrupted")
-        self.assertEqual(tasks.dashboard_tasks()["sessions"], [])
 
     def test_a_failed_turn_keeps_the_cli_error(self) -> None:
         os.environ["FAKE_SESSION"] = "fail"
@@ -1116,8 +1206,8 @@ class SessionTests(SessionTestCase):
         sessions.send(editing, "Wait", "send-0001")
         sessions.send(reading, "Wait", "send-0001")
 
-        self.assertEqual((tasks._busy("implement"), tasks._busy("support")), (1, 1))
-        with mock.patch.dict(tasks.SLOTS, {"implement": 1}), self.assertRaises(sessions.SessionError) as full:
+        self.assertEqual((runner._busy("implement"), runner._busy("support")), (1, 1))
+        with mock.patch.dict(runner.SLOTS, {"implement": 1}), self.assertRaises(sessions.SessionError) as full:
             sessions.send(self.new(), "Wait", "send-0001")
         self.assertIn("slots", str(full.exception))
 
@@ -1206,7 +1296,7 @@ class QueueTests(SessionTestCase):
         session_id = self.new()
         sessions.send(session_id, "First", "send-0001")
         sessions.queue(session_id, "Second", "send-0002")
-        with mock.patch.object(tasks, "_busy", return_value=99):
+        with mock.patch.object(runner, "_busy", return_value=99):
             self.go()
             self.finished(session_id, 1)
             for _ in range(100):
@@ -1257,7 +1347,7 @@ class QueueTests(SessionTestCase):
         with self.assertRaisesRegex(sessions.SessionError, "Hearth quit before it could start"):
             sessions.send(session_id, "Second", "send-0002", queued=True)
 
-        runs = tasks._read(self.home / ".hearth/tasks" / session_id)["runs"]
+        runs = runner._read(self.home / ".hearth/tasks" / session_id)["runs"]
         self.assertEqual((len(runs), sessions.detail(session_id)["queued"]["send_id"]), (1, "send-0002"))
 
     def test_a_queued_message_whose_launch_breaks_unexpectedly_is_kept(self) -> None:
@@ -1288,9 +1378,9 @@ class QueueTests(SessionTestCase):
         sessions.send(session_id, "First", "send-0001")
         self.finished(session_id, 1)
         task_dir = self.home / ".hearth/tasks" / session_id
-        task = tasks._read(task_dir)
-        task["queued"] = {"message": "Second", "send_id": "send-0002", "model": None, "effort": None, "at": tasks._now(), "held": None}
-        tasks._write(task_dir, task)
+        task = runner._read(task_dir)
+        task["queued"] = {"message": "Second", "send_id": "send-0002", "model": None, "effort": None, "at": runner._now(), "held": None}
+        runner._write(task_dir, task)
 
         sessions.recover()
 
@@ -1438,7 +1528,7 @@ class FullAccessTests(SessionTestCase):
         for provider in ("claude", "codex"):
             with self.subTest(provider=provider):
                 session_id = self.new(provider, "full")
-                with mock.patch.dict(tasks.SLOTS, {"implement": 0}), self.assertRaises(sessions.SessionError) as full:
+                with mock.patch.dict(runner.SLOTS, {"implement": 0}), self.assertRaises(sessions.SessionError) as full:
                     sessions.send(session_id, "Change it", "send-0000")
                 self.assertIn("implement slots", str(full.exception))
                 changed = Path(sessions.detail(session_id)["worktree"], ".claude/agents/helper.md")  # Not settings.json: _tampered guards it.
@@ -1447,7 +1537,7 @@ class FullAccessTests(SessionTestCase):
                 sessions.send(session_id, "Change it", "send-0001")
                 self.settled(session_id)
                 time.sleep(0.2)  # Long enough for a check after the turn to have been recorded.
-                runs = tasks._read(self.home / ".hearth/tasks" / session_id)["runs"]
+                runs = runner._read(self.home / ".hearth/tasks" / session_id)["runs"]
                 self.assertEqual([run["role"] for run in runs], [sessions.KIND])
                 self.assertNotIn("host_check", runs[0])
                 self.assertTrue(Path(sessions.detail(session_id)["worktree"], "edited.txt").exists())
@@ -1455,7 +1545,7 @@ class FullAccessTests(SessionTestCase):
     def test_a_running_full_turn_counts_as_implementing(self) -> None:
         os.environ["FAKE_SESSION"] = "hang"
         sessions.send(self.new("codex", "full"), "Wait", "send-0001")
-        self.assertEqual((tasks._busy("implement"), tasks._busy("support")), (1, 0))
+        self.assertEqual((runner._busy("implement"), runner._busy("support")), (1, 0))
 
     def test_full_access_is_described_with_no_check_run_unasked(self) -> None:
         self.write_projects(check="python -m unittest", providers=("claude", "codex"))
@@ -1464,31 +1554,6 @@ class FullAccessTests(SessionTestCase):
                                                  "sandbox.", "check": None})
         self.assertEqual(codex, {"description": "Full access: Codex runs any command as you, without asking and without a sandbox.", "check": None})
         self.assertEqual(self.calls(), [])
-
-
-class ReleasedReaderTests(SessionTestCase):
-    RELEASE = "9372332"  # v0.3.0, the installed runtime before slice 1 and the version a rollback returns to.
-
-    def test_the_released_reader_refuses_a_session_without_changing_it_or_launching_anything(self) -> None:
-        session_id = self.new()
-        record = self.home / ".hearth/tasks" / session_id / "task.json"
-        before = record.read_bytes()
-        self.assertEqual(json.loads(before)["format"], 2)
-        released = self.home / "released"
-        released.mkdir()
-        archive = subprocess.run(["git", "-C", str(Path(__file__).parents[1]), "archive", self.RELEASE, "src"], capture_output=True)
-        self.assertEqual(archive.returncode, 0, f"commit {self.RELEASE} is needed; fetch the full history: {archive.stderr.decode()}")
-        subprocess.run(["tar", "-x", "-C", str(released)], input=archive.stdout, check=True)
-        environment = {**os.environ, "PYTHONPATH": str(released / "src"), "HOME": str(self.home), "PATH": f"{self.home / 'bin'}:/usr/bin:/bin"}
-
-        for command in (["task", "list"], ["task", "show", session_id], ["task", "cancel", session_id], ["loop", session_id]):
-            with self.subTest(command=command):
-                ran = subprocess.run([sys.executable, "-m", "hearth.cli", *command], capture_output=True, text=True, env=environment, timeout=120)
-                self.assertEqual(ran.returncode, 1, ran.stdout + ran.stderr)
-                self.assertIn("written by a newer Hearth", ran.stderr)
-        self.assertEqual(record.read_bytes(), before)
-        self.assertFalse((record.parent / "cancel").exists())
-        self.assertEqual(self.calls(), [])  # The fake CLIs on PATH were never started.
 
 
 class SessionWorkTests(SessionTestCase):
@@ -1531,24 +1596,24 @@ class SessionWorkTests(SessionTestCase):
             sent = sessions.send(session_id, "Wait", "send-0001", draft_at=10)  # The turn started; the draft write is not its business.
         self.assertFalse(sent["draft_cleared"])  # Said, so the page saves the cleared draft itself.
         self.started(session_id)
-        pid = tasks._read(self.home / ".hearth/tasks" / session_id)["runs"][-1]["pid"]
+        pid = runner._read(self.home / ".hearth/tasks" / session_id)["runs"][-1]["pid"]
 
         sessions.stop_all()
 
         turn = sessions.detail(session_id)["turns"][-1]
         self.assertEqual((turn["outcome"], turn["stopped_by"]), ("cancelled", "quit"))
-        self.assertFalse(tasks._alive(pid))
+        self.assertFalse(runner._alive(pid))
         self.assertEqual(sessions.detail(session_id)["draft"]["text"], "Wait")  # Kept, since it could not be cleared.
 
     def test_a_launched_turn_whose_record_cannot_be_updated_is_still_watched_and_settled(self) -> None:
         session_id = self.new()
-        real, writes = tasks._write, []
+        real, writes = runner._write, []
         def write(task_dir, task):
             writes.append(task_dir)
             if len(writes) == 2:  # The update just after launch; the one before it is how the turn was recorded.
                 raise OSError("disk full")
             return real(task_dir, task)
-        with mock.patch.object(tasks, "_write", side_effect=write), self.assertRaises(OSError):
+        with mock.patch.object(runner, "_write", side_effect=write), self.assertRaises(OSError):
             sessions.send(session_id, "Say hello", "send-0001")
         with self.assertRaises(sessions.SessionError) as refused:  # Unsettled, so no second agent starts beside it.
             sessions.send(session_id, "Again", "send-0002")
@@ -1656,6 +1721,7 @@ class PublishTests(SessionTestCase):
         subprocess.run(["git", "init", "-q", "--bare", str(self.origin)], check=True)
         subprocess.run(["git", "-C", str(self.repo), "remote", "add", "origin", str(self.origin)], check=True)
         gh = self.home / "bin" / "gh"
+        gh.parent.mkdir()
         gh.write_text(f"#!{sys.executable}\n{FAKE_GH}", encoding="utf-8")
         gh.chmod(0o755)
         path = mock.patch.dict(os.environ, {"PATH": f"{gh.parent}{os.pathsep}{os.environ['PATH']}"})
@@ -1731,26 +1797,6 @@ class PublishTests(SessionTestCase):
         self.assertEqual(self.gh_calls(), [])
 
 
-class SessionGuardTests(SessionTestCase):
-    def test_task_commands_dashboard_tasks_and_stats_leave_sessions_alone(self) -> None:
-        session_id = self.new()
-
-        self.assertIsNone(tasks._resolve(session_id))
-        self.assertIsNone(tasks._resolve("last"))
-        self.assertEqual(self.cli("task", "list")[1], "")
-        self.assertEqual(tasks.dashboard_tasks()["tasks"], [])
-        self.assertIsNone(tasks.dashboard_task_state(session_id, "cancel"))
-        self.assertEqual(json.loads(self.cli("stats", "--json")[1])["summary"]["tasks"], 0)
-        with self.assertRaises(sessions.SessionError):
-            sessions.send(self.cli_task(), "Hi", "send-0001")
-
-    def cli_task(self) -> str:
-        os.environ["FAKE_AGENT_SCENARIO"] = "edit"
-        with mock.patch.dict(tasks.PROVIDERS, {"claude": __import__("test_tasks").FAKE_AGENT}):
-            self.cli("task", "new", "demo", "Add hello.txt", "--model", "fake-model")
-        return next(task["id"] for task in tasks.dashboard_tasks()["tasks"])
-
-
 class TranscriptDeltaTests(SessionTestCase):
     def test_only_text_deltas_become_items(self) -> None:
         self.assertEqual(transcript._claude({"type": "stream_event", "event": {"delta": {"type": "text_delta", "text": "Hi"}}}),
@@ -1768,7 +1814,7 @@ class HostCheckTests(SessionTestCase):
 
     def check_record(self, session_id: str, finished: bool = True) -> dict:
         for _ in range(200):
-            runs = tasks._read(self.home / ".hearth/tasks" / session_id)["runs"]
+            runs = runner._read(self.home / ".hearth/tasks" / session_id)["runs"]
             if runs[-1]["role"] == sessions.CHECK and (runs[-1].get("finished") if finished else runs[-1].get("pid")):
                 return runs[-1]
             time.sleep(0.05)
@@ -1805,7 +1851,7 @@ class HostCheckTests(SessionTestCase):
         self.assertIn("check-ran", second["prompt"])
         self.assertTrue(second["prompt"].endswith("\n\nNext"))
         self.assertEqual((task_dir / "runs/03-session-codex/prompt.md").read_text(encoding="utf-8"), second["prompt"])  # ADR-0024.
-        self.assertEqual(tasks._read(task_dir)["runs"][2]["message"], "Next")
+        self.assertEqual(runner._read(task_dir)["runs"][2]["message"], "Next")
         self.assertFalse(any(part.startswith("developer_instructions=") for part in second["argv"]))  # Resumed turns ignore them.
         self.assertEqual(third["prompt"], "Again")  # Delivered once.
         self.assertEqual([turn["check"] for turn in sessions.detail(session_id)["turns"][1:]], [None, None])  # Nothing changed.
@@ -1816,7 +1862,7 @@ class HostCheckTests(SessionTestCase):
         codex = self.new("codex")
         sessions.send(codex, "Change it", "send-0001")
         self.started(codex)
-        edited = Path(tasks._read(self.home / ".hearth/tasks" / codex)["worktree"]) / "edited.txt"
+        edited = Path(runner._read(self.home / ".hearth/tasks" / codex)["worktree"]) / "edited.txt"
         for _ in range(200):
             if edited.exists():
                 break
@@ -1829,7 +1875,7 @@ class HostCheckTests(SessionTestCase):
         self.settled(claude)
         time.sleep(0.5)
 
-        self.assertEqual([run["role"] for run in tasks._read(self.home / ".hearth/tasks" / codex)["runs"]], ["session"])
+        self.assertEqual([run["role"] for run in runner._read(self.home / ".hearth/tasks" / codex)["runs"]], ["session"])
         self.assertFalse(any(part.startswith("developer_instructions=") for part in self.calls()[1]["argv"]))
         self.assertEqual(self.calls()[1]["prompt"], "Change it")
 
@@ -1841,7 +1887,7 @@ class HostCheckTests(SessionTestCase):
         record = self.check_record(session_id)
 
         lines = (self.home / ".hearth/tasks" / session_id / "runs" / record["dir"] / "output.txt").read_text(encoding="utf-8").splitlines()
-        self.assertIn(f"{tasks.RUN_MARKER}={record['marker']}", lines)
+        self.assertIn(f"{runner.RUN_MARKER}={record['marker']}", lines)
         self.assertFalse(any(line.startswith(("HEARTH_TASK=", "CODEX_HOME=")) for line in lines))
 
     def test_no_check_after_a_failed_turn(self) -> None:
@@ -1852,7 +1898,7 @@ class HostCheckTests(SessionTestCase):
         self.settled(session_id)
         time.sleep(0.5)
 
-        self.assertEqual([run["role"] for run in tasks._read(self.home / ".hearth/tasks" / session_id)["runs"]], ["session"])
+        self.assertEqual([run["role"] for run in runner._read(self.home / ".hearth/tasks" / session_id)["runs"]], ["session"])
 
     def test_a_turn_settles_and_its_check_runs_though_projects_json_breaks_during_it(self) -> None:
         self.project("echo check-ran")
@@ -1863,7 +1909,7 @@ class HostCheckTests(SessionTestCase):
         (self.home / ".fake-go").touch()
         record = self.check_record(session_id)
 
-        runs = tasks._read(self.home / ".hearth/tasks" / session_id)["runs"]
+        runs = runner._read(self.home / ".hearth/tasks" / session_id)["runs"]
         self.assertTrue(runs[0]["finished"])
         self.assertEqual((record["command"], record["outcome"]), ("echo check-ran", "done"))
 
@@ -1878,15 +1924,15 @@ class HostCheckTests(SessionTestCase):
         told = (self.home / ".hearth/tasks" / session_id / "runs/01-session-codex/developer_instructions.md").read_text(encoding="utf-8")
         self.assertNotIn("For your own checks", told)
 
-    def test_the_task_reviewer_and_verifier_argv_stay_unchanged(self) -> None:
-        tables = json.dumps([tasks.PROVIDERS, tasks.REVIEWERS, tasks.VERIFIERS])
+    def test_the_shared_edit_and_read_argv_stay_unchanged(self) -> None:
+        tables = json.dumps([runner.PROVIDERS, runner.REVIEWERS])
         self.project("echo check-ran")
         os.environ["FAKE_SESSION"] = "edit"
         session_id = self.new("codex")
         sessions.send(session_id, "Change it", "send-0001")
         self.check_record(session_id)
 
-        self.assertEqual(json.dumps([tasks.PROVIDERS, tasks.REVIEWERS, tasks.VERIFIERS]), tables)
+        self.assertEqual(json.dumps([runner.PROVIDERS, runner.REVIEWERS]), tables)
         self.assertNotIn("developer_instructions", tables)
 
     def test_a_send_during_the_check_is_refused_and_stop_ends_the_check(self) -> None:
@@ -1904,7 +1950,7 @@ class HostCheckTests(SessionTestCase):
 
         check = sessions.detail(session_id)["turns"][0]["check"]
         self.assertEqual((check["outcome"], check["stopped_by"]), ("cancelled", "keeper"))
-        self.assertFalse(tasks._alive(record["pid"]))
+        self.assertFalse(runner._alive(record["pid"]))
         self.assertEqual(len(self.calls()), 1)
 
     def test_quitting_during_the_check_ends_it(self) -> None:
@@ -1918,7 +1964,7 @@ class HostCheckTests(SessionTestCase):
 
         check = sessions.detail(session_id)["turns"][0]["check"]
         self.assertEqual((check["outcome"], check["stopped_by"]), ("cancelled", "quit"))
-        self.assertFalse(tasks._alive(record["pid"]))
+        self.assertFalse(runner._alive(record["pid"]))
         self.assertEqual(sessions._active, {})
 
     def test_a_check_due_after_quitting_has_begun_never_starts(self) -> None:
@@ -1931,7 +1977,7 @@ class HostCheckTests(SessionTestCase):
         record = self.check_record(session_id)
 
         self.assertEqual((record["outcome"], record["stopped_by"], record["pid"]), ("cancelled", "quit", None))
-        self.assertFalse((Path(tasks._read(self.home / ".hearth/tasks" / session_id)["worktree"]) / "started-anyway").exists())
+        self.assertFalse((Path(runner._read(self.home / ".hearth/tasks" / session_id)["worktree"]) / "started-anyway").exists())
         self.assertEqual(sessions._active, {})
 
     def test_a_queued_message_starts_only_after_the_check_and_opens_with_its_result(self) -> None:
@@ -1942,7 +1988,7 @@ class HostCheckTests(SessionTestCase):
         sessions.queue(session_id, "Then this", "send-0002")
         (self.home / ".fake-go").touch()
         for _ in range(200):
-            runs = tasks._read(self.home / ".hearth/tasks" / session_id)["runs"]
+            runs = runner._read(self.home / ".hearth/tasks" / session_id)["runs"]
             if len(runs) >= 3 and runs[2].get("finished"):
                 break
             time.sleep(0.05)
@@ -1970,19 +2016,19 @@ class HostCheckTests(SessionTestCase):
         session_id = self.new("codex")
         task_dir = self.home / ".hearth/tasks" / session_id
         orphan = self.orphan()
-        task = tasks._read(task_dir)
+        task = runner._read(task_dir)
         task["status"] = "running"
-        task["runs"] += [{"dir": "01-session-codex", "role": "session", "provider": "codex", "started": tasks._now(), "finished": tasks._now(),
+        task["runs"] += [{"dir": "01-session-codex", "role": "session", "provider": "codex", "started": runner._now(), "finished": runner._now(),
                           "outcome": "done", "send_id": "send-0001", "message": "Hi"},
-                         {"dir": "02-check", "role": "check", "provider": "hearth", "command": "sleep 60", "started": tasks._now(),
-                          "finished": None, "pid": orphan, "pid_identity": tasks._identity(orphan)}]
+                         {"dir": "02-check", "role": "check", "provider": "hearth", "command": "sleep 60", "started": runner._now(),
+                          "finished": None, "pid": orphan, "pid_identity": runner._identity(orphan)}]
         (task_dir / "runs/02-check").mkdir(parents=True)
-        tasks._write(task_dir, task)
+        runner._write(task_dir, task)
 
         sessions.recover()
 
         self.assertEqual(sessions.detail(session_id)["turns"][0]["check"]["outcome"], "interrupted")
-        self.assertFalse(tasks._alive(orphan))
+        self.assertFalse(runner._alive(orphan))
         self.assertEqual(self.calls(), [])
 
     def test_the_check_runs_when_git_cannot_say_whether_the_turn_changed_anything(self) -> None:
@@ -1996,7 +2042,7 @@ class HostCheckTests(SessionTestCase):
 
     def test_the_fingerprint_sees_every_untracked_file_and_ignores_hearths_own(self) -> None:
         session_id = self.new("codex")
-        task = tasks._read(self.home / ".hearth/tasks" / session_id)
+        task = runner._read(self.home / ".hearth/tasks" / session_id)
         worktree = Path(task["worktree"])
         for number in range(sessions.UNTRACKED_LIMIT + 1):
             (worktree / f"new-{number:03d}.txt").write_text("a", encoding="utf-8")
@@ -2167,7 +2213,7 @@ class SessionChoiceTests(SessionTestCase):
             with self.subTest(env=env), mock.patch.dict(os.environ, env):
                 self.assertEqual(sessions.options()["agents"]["codex"]["models"], [])
         sessions._catalog.clear()
-        with mock.patch.dict(tasks.PROVIDERS, {"codex": [str(self.home / "no-such-codex"), *tasks.PROVIDERS["codex"][1:]]}):
+        with mock.patch.dict(runner.PROVIDERS, {"codex": [str(self.home / "no-such-codex"), *runner.PROVIDERS["codex"][1:]]}):
             self.assertEqual(sessions.options()["agents"]["codex"]["models"], [])
 
     def test_a_model_the_cli_refuses_fails_that_turn_says_so_and_the_next_model_resumes(self) -> None:
@@ -2197,7 +2243,7 @@ class GitGuardTests(SessionTestCase):
         dot = (self.repo / ".git").resolve()
         loose = next(path for folder in (dot / "objects").iterdir() if len(folder.name) == 2 for path in folder.iterdir())
 
-        deny = set(sessions._git_guard(tasks._read(self.home / ".hearth/tasks" / session_id)))
+        deny = set(sessions._git_guard(runner._read(self.home / ".hearth/tasks" / session_id)))
 
         for name in ("index", "index.lock", "HEAD", "config", "hooks", "info", "MERGE_HEAD", "packed-refs", "packed-refs.lock",
                      "objects/pack", "objects/info", "refs/heads/other", "refs/heads/other.lock", "logs/refs/heads/other", "refs/tags",
@@ -2222,7 +2268,7 @@ class ApprovalTests(SessionTestCase):
 
     def approvals(self, session_id: str, pending: int | None = None) -> list[dict]:
         for _ in range(200):
-            found = tasks._read(self.home / ".hearth/tasks" / session_id)["runs"][0].get("approvals") or []
+            found = runner._read(self.home / ".hearth/tasks" / session_id)["runs"][0].get("approvals") or []
             if pending is None or sum(not entry["decision"] for entry in found) == pending and found:
                 return found
             time.sleep(0.05)
@@ -2249,7 +2295,7 @@ class ApprovalTests(SessionTestCase):
         self.assertFalse(any("echo full" in part for part in edit))
         for argv in (read, codex):
             self.assertFalse({"--input-format", "--permission-prompt-tool"} & set(argv))
-        self.assertNotIn("--input-format", PROVIDERS["claude"] + REVIEWERS["claude"])  # Tasks keep their tables.
+        self.assertNotIn("--input-format", PROVIDERS["claude"] + REVIEWERS["claude"])  # The stripped tables keep their flags.
 
     def test_a_turn_check_is_the_only_command_allowed_without_asking(self) -> None:
         config = {"path": str(self.repo), "check": "echo full", "turn_check": "echo quick", "providers": ["claude"]}
@@ -2292,7 +2338,7 @@ class ApprovalTests(SessionTestCase):
         sessions.stop(session_id, "01-session-claude")
         sessions.send(session_id, "Again", "send-0002")
         for _ in range(200):
-            runs = tasks._read(self.home / ".hearth/tasks" / session_id)["runs"]
+            runs = runner._read(self.home / ".hearth/tasks" / session_id)["runs"]
             if len(runs) > 1 and runs[-1].get("approvals"):
                 break
             time.sleep(0.05)
@@ -2353,9 +2399,9 @@ class ApprovalTests(SessionTestCase):
         task_dir = self.home / ".hearth/tasks" / session_id
         with mock.patch.dict(sessions._streams, clear=True), self.assertRaises(sessions.SessionError) as other_backend:
             sessions.answer(session_id, "req-1", True)
-        task = tasks._read(task_dir)
+        task = runner._read(task_dir)
         task["runs"][0]["stopping"] = "keeper"  # As Stop marks it, before it stops anything.
-        tasks._write(task_dir, task)
+        runner._write(task_dir, task)
         with self.assertRaises(sessions.SessionError) as stopping:
             sessions.answer(session_id, "req-1", True)
         with self.assertRaises(sessions.SessionError) as unknown:
@@ -2414,7 +2460,7 @@ class ApprovalTests(SessionTestCase):
         self.approvals(session_id, pending=1)
         task_dir = self.home / ".hearth/tasks" / session_id
         sessions._protocol_changed(task_dir, "00-an-earlier-turn", sessions._active[session_id], "late")
-        self.assertNotIn("protocol_error", tasks._read(task_dir)["runs"][0])
+        self.assertNotIn("protocol_error", runner._read(task_dir)["runs"][0])
         sessions.answer(session_id, "req-1", False)
         self.settled(session_id)
         os.environ.pop("FAKE_ASK")
@@ -2462,9 +2508,9 @@ class GeminiSessionTests(SessionTestCase):
         self.assertEqual(sessions._choice("demo", "antigravity", "gemini-4-neon-high", "low"), ("gemini-4-neon", "low"))
         with self.assertRaises(sessions.SessionError):
             sessions._choice("demo", "antigravity", "gemini-4-carbon", "high")  # Not one of the efforts agy lists for it.
-        self.assertEqual(sessions._default_model("demo", "antigravity"), "gemini-4-neon")  # agy's own default may name an effort.
+        self.assertEqual(sessions._default_model("antigravity"), "gemini-4-neon")  # agy's own default may name an effort.
         (self.home / ".hearth/models.json").write_text(json.dumps({"antigravity": "gemini-4-carbon-high"}), encoding="utf-8")
-        self.assertEqual(sessions._default_model("demo", "antigravity"), "gemini-4-carbon")
+        self.assertEqual(sessions._default_model("antigravity"), "gemini-4-carbon")
 
     def test_orchestrator_turns_omit_effort_on_create_and_when_switching_models(self) -> None:
         model = "gemini-pro-orchestrator"
@@ -2555,13 +2601,13 @@ class GeminiSessionTests(SessionTestCase):
         session_id = self.new("antigravity", "edit")
         sessions.send(session_id, "Wait", "send-0001")
         self.started(session_id)
-        pid = tasks._read(self.home / ".hearth/tasks" / session_id)["runs"][-1]["pid"]
+        pid = runner._read(self.home / ".hearth/tasks" / session_id)["runs"][-1]["pid"]
 
         sessions.stop(session_id, "01-session-antigravity")
 
         detail = sessions.detail(session_id)
         self.assertEqual((detail["turns"][0]["outcome"], detail["turns"][0]["stopped_by"]), ("cancelled", "keeper"))
-        self.assertFalse(tasks._alive(pid))
+        self.assertFalse(runner._alive(pid))
         self.assertTrue(detail["resumable"])  # The conversation's ID came on the events before the result.
         self.assertIn({"kind": "delta", "text": "Hel"}, transcript.read(session_id, detail["turns"][0]["dir"], 0)["items"])
 

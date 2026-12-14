@@ -24,10 +24,7 @@ class RuntimeProfileTests(unittest.TestCase):
                 {
                     "format": "hearth-runtime-profile-v1",
                     "database": "runtime/hearth.sqlite",
-                    "embedding_model": "models/embedder",
-                    "index_directory": "runtime/index",
-                    "relationship_minimum_score": 0.81,
-                    "source_roots": ["Desktop", "Documents"],
+                    "recall_roots": ["notes", "./notes", "archive"],
                 }
             ),
             encoding="utf-8",
@@ -36,13 +33,36 @@ class RuntimeProfileTests(unittest.TestCase):
         profile = load_runtime_profile(profile_path)
 
         self.assertEqual(profile.database, (profile_path.parent / "runtime/hearth.sqlite").resolve())
-        self.assertEqual(profile.embedding_model, (profile_path.parent / "models/embedder").resolve())
-        self.assertEqual(profile.index_directory, (profile_path.parent / "runtime/index").resolve())
-        self.assertEqual(profile.relationship_minimum_score, 0.81)
         self.assertEqual(
-            profile.source_roots,
-            ((profile_path.parent / "Desktop").resolve(), (profile_path.parent / "Documents").resolve()),
+            profile.recall_roots,
+            ((profile_path.parent / "notes").resolve(), (profile_path.parent / "archive").resolve()),
         )
+
+    def test_legacy_settings_are_ignored_and_omitted_when_writing(self) -> None:
+        source = self.root / "legacy.json"
+        source.write_text(json.dumps({
+            "format": "hearth-runtime-profile-v1",
+            "database": "legacy.sqlite",
+            "embedding_model": "models/embedder",
+            "index_directory": "index",
+            "reranker_model": "models/reranker",
+            "ocr_output_directory": "ocr",
+            "retain_ocr_output": True,
+            "relationship_minimum_score": 0.81,
+            "source_roots": ["Desktop"],
+        }), encoding="utf-8")
+
+        profile = load_runtime_profile(source)
+        self.assertEqual(profile, RuntimeProfile(database=self.root.resolve() / "legacy.sqlite"))
+        written = write_runtime_profile(self.root / "slim.json", profile)
+        self.assertEqual(set(json.loads(written.read_text())), {"format", "database"})
+
+    def test_load_rejects_invalid_recall_roots(self) -> None:
+        profile = self.root / "invalid.json"
+        profile.write_text(json.dumps({"format": "hearth-runtime-profile-v1", "recall_roots": [""]}), encoding="utf-8")
+
+        with self.assertRaisesRegex(RuntimeProfileError, "recall_roots"):
+            load_runtime_profile(profile)
 
     def test_recall_roots_round_trip_and_default_to_none(self) -> None:
         notes = self.root / "notes"

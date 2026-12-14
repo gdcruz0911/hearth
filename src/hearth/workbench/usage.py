@@ -3,14 +3,12 @@
 from __future__ import annotations
 
 import argparse
-import contextlib
 import json
 import sys
 import time
 from datetime import datetime
 from pathlib import Path
 
-from .. import maintenance
 from ..runtime import hearth_home
 
 DAY = 86_400
@@ -27,8 +25,7 @@ def run(args: argparse.Namespace) -> int:
     samples = hearth_home() / "usage/claude-limits.jsonl"
     if args.usage_command == "statusline":
         status = json.load(sys.stdin)
-        with contextlib.suppress(maintenance.Held), maintenance.writing(hearth_home()):
-            record_statusline(status, samples)  # Skipped during an update; the statusline itself must never fail.
+        record_statusline(status, samples)
         print(_statusline(status.get("rate_limits") or {}))
         return 0
     codex, codex_at = _codex_sample(*codex_sessions())

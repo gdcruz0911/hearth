@@ -7,7 +7,6 @@
     <title>Hearth</title>
     <link rel="stylesheet" href="assets/dashboard.css">
     <script defer src="assets/dashboard.js"></script>
-    <script defer src="assets/hub.js"></script>
     <script defer src="assets/knowledge.js"></script>
     <script defer src="assets/sessions.js"></script>
     <script defer src="assets/shell.js"></script>
@@ -28,8 +27,6 @@
       <symbol id="i-shield" viewBox="0 0 24 24"><path d="m12 3 8 3v6c0 5-8 9-8 9s-8-4-8-9V6Z"/><path d="m8 12 3 3 5-6"/></symbol>
       <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 6h7l2 3h9v11H3Z"/></symbol>
       <symbol id="i-book" viewBox="0 0 24 24"><path d="M12 5v16M3 3c4-1 6 0 9 2 3-2 5-3 9-2v16c-4-1-6 0-9 2-3-2-5-3-9-2Z"/></symbol>
-      <symbol id="i-tasks" viewBox="0 0 24 24"><path d="M9 6h11M9 12h11M9 18h11M4 6l1 1 2-2M4 12l1 1 2-2M4 18l1 1 2-2"/></symbol>
-      <symbol id="i-hub" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><circle cx="4.5" cy="6" r="2"/><circle cx="19.5" cy="6" r="2"/><circle cx="12" cy="20.5" r="2"/><path d="m6.2 7.2 3.4 3M17.8 7.2l-3.4 3M12 15v3.5"/></symbol>
       <symbol id="i-settings" viewBox="0 0 24 24"><path d="M4 7h9m4 0h3M4 17h3m4 0h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></symbol>
       <symbol id="i-paperclip" viewBox="0 0 24 24"><path d="m21.4 11.1-9.2 9.2a6 6 0 0 1-8.5-8.5l9.2-9.2a4 4 0 0 1 5.7 5.7l-9.2 9.2a2 2 0 0 1-2.8-2.8l8.5-8.5"/></symbol>
       <symbol id="i-archive" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="4" rx="1"/><path d="M5 8v11a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V8M10 12h4"/></symbol>
@@ -43,7 +40,7 @@
     <div class="app">
       <header class="titlebar">
         <div class="brand"><button id="side-toggle" class="icon-button narrow-only" type="button" aria-label="Show projects and conversations" aria-expanded="false"><svg><use href="#i-sidebar"/></svg></button><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><defs><linearGradient id="flame-fill" gradientUnits="userSpaceOnUse" x1="12" y1="2.5" x2="12" y2="21"><stop offset="0" stop-color="#f9d47c"/><stop offset=".5" stop-color="#e0873a"/><stop offset="1" stop-color="#4b7a46"/></linearGradient></defs><path fill="url(#flame-fill)" fill-rule="evenodd" d="M12 2.8c.6 3.4 4.3 5.3 5.4 8.9a5.6 5.6 0 0 1-5.4 8.5 5.6 5.6 0 0 1-5.5-6.6c.4-2 1.7-3.3 2.6-4.6.3 1.7 1.2 2.6 2.4 3.1-.3-3.2-.4-6.4.5-9.3ZM12 20.2c-1.5 0-2.6-1.1-2.6-2.6 0-1.6 1.4-2.4 2-3.7.9 1.2 3.2 2 3.2 3.9 0 1.4-1.2 2.4-2.6 2.4Z"/></svg><h1>Hearth</h1></div>
-        <button id="find-open" class="find" type="button"><svg><use href="#i-search"/></svg><span>Find a conversation, project, or task</span><kbd>⌘ K</kbd></button>
+        <button id="find-open" class="find" type="button"><svg><use href="#i-search"/></svg><span>Find a conversation or project</span><kbd>⌘ K</kbd></button>
         <div class="title-actions"><button id="work-toggle" class="icon-button" type="button" aria-label="Show the work inspector" aria-expanded="false"><svg><use href="#i-panel"/></svg></button><button id="theme" class="icon-button" type="button" aria-label="Switch to light theme"><svg><use href="#i-sun"/></svg></button></div>
       </header>
       <div class="workspace">
@@ -55,15 +52,12 @@
           <div class="section-label">Projects<span class="section-actions"><button id="projects-open" class="icon-button" type="button" aria-label="Project settings" aria-haspopup="dialog"><svg><use href="#i-settings"/></svg></button><a class="icon-button" href="#/sessions/new" aria-label="New conversation"><svg><use href="#i-plus"/></svg></a></span></div>
           <div id="projects" class="projects"></div>
           <div class="side-bottom">
-            <a id="tasks-link" class="nav-item" href="#/tasks" data-view="tasks" hidden><svg><use href="#i-tasks"/></svg>Tasks</a>
             <a class="nav-item" href="#/knowledge" data-view="knowledge"><svg><use href="#i-book"/></svg>Knowledge</a>
-            <a class="nav-item" href="#/hub" data-view="hub"><svg><use href="#i-hub"/></svg>Hub</a>
             <label class="setting">Open on
               <select id="default-view">
                 <option value="last">Last view</option>
                 <option value="sessions">Conversations</option>
                 <option value="attention">Inbox</option>
-                <option value="hub">Hub</option>
                 <option value="knowledge">Knowledge</option>
               </select>
             </label>
@@ -124,67 +118,11 @@
             </section>
           </div>
 
-          <div class="view hub-view" data-view="hub" hidden>
-            <div id="hub-stage" class="hub-stage" aria-label="How projects, tasks, agents, and knowledge connect">
-              <svg id="hub-svg" class="hub-svg" role="img" aria-labelledby="hub-title">
-                <title id="hub-title">Hearth hub graph</title>
-                <g id="hub-viewport"><g id="hub-links"></g><g id="hub-nodes"></g></g>
-              </svg>
-              <section class="needs-float" aria-labelledby="hub-needs-heading">
-                <h2 id="hub-needs-heading">Inbox <span id="hub-needs-count" class="count-pill"></span></h2>
-                <ul id="hub-needs" class="mini-rows"></ul>
-              </section>
-              <div class="hub-tools" role="group" aria-label="Show in the graph">
-                <button type="button" class="chip on" data-type="task" aria-pressed="true">Tasks</button>
-                <button type="button" class="chip on" data-type="run" aria-pressed="true">Agents</button>
-                <button type="button" class="chip on" data-type="document" aria-pressed="true">Knowledge</button>
-                <button type="button" class="chip" id="hub-reset" aria-label="Recenter the graph">Recenter</button>
-              </div>
-              <aside id="inspector" class="inspector" aria-labelledby="inspector-title" hidden>
-                <header class="inspector-head">
-                  <h2 id="inspector-title"></h2>
-                  <button type="button" id="inspector-close" class="icon-button" aria-label="Close">
-                    <svg aria-hidden="true"><use href="#i-close"/></svg>
-                  </button>
-                </header>
-                <div id="inspector-body" class="inspector-body"></div>
-              </aside>
-            </div>
-          </div>
-
-          <div class="view tasks-view" data-view="tasks" hidden>
-            <div class="tasks-layout">
-              <nav class="task-list" aria-label="Tasks">
-                <div class="section-head">
-                  <h2>Tasks</h2>
-                  <p id="slots" class="slots"></p>
-                </div>
-                <h3 id="needs-heading" class="list-heading">Inbox</h3>
-                <ul id="needs" class="cards" aria-labelledby="needs-heading"></ul>
-                <h3 id="progress-heading" class="list-heading">In progress</h3>
-                <ul id="progress" class="cards" aria-labelledby="progress-heading"></ul>
-                <details id="finished-group" class="finished">
-                  <summary class="list-heading"><svg aria-hidden="true"><use href="#i-chevron"/></svg>Finished <span id="finished-count" class="count"></span></summary>
-                  <ul id="finished" class="cards"></ul>
-                </details>
-              </nav>
-              <article id="task-detail" class="task-detail">
-                <div id="task-summary"></div>
-                <section id="task-session" class="task-session" hidden>
-                  <h3 id="session-heading" class="group"></h3>
-                  <ol id="session-log" class="transcript" aria-live="polite"></ol>
-                </section>
-              </article>
-              <aside id="task-diff" class="task-diff" aria-label="Changes"></aside>
-            </div>
-          </div>
-
           <div class="view knowledge-view" data-view="knowledge" hidden>
             <section aria-labelledby="ask-heading">
               <h2 id="ask-heading" class="visually-hidden">Ask</h2>
               <form id="ask-form" class="ask">
                 <input id="ask-question" type="search" placeholder="What did we decide about recall scope?" aria-label="Question" autocomplete="off">
-                <label class="keyword"><input id="ask-keyword" type="checkbox"> Exact words</label>
                 <button type="submit">Ask</button>
               </form>
               <div id="ask-result" class="ask-result" aria-live="polite"></div>
@@ -194,25 +132,13 @@
                 <h2 id="health-heading">Collection</h2>
                 <div class="toolbar">
                   <button id="kn-import" class="btn" type="button">Import a file</button>
-                  <button id="kn-scan" class="btn" type="button" disabled>Review new files</button>
                 </div>
               </div>
               <p id="health" class="meta"></p>
-              <p id="kn-folders" class="meta"></p>
               <p id="kn-status" class="status" role="status" aria-live="polite" hidden></p>
               <ul id="attention" class="rows"></ul>
             </section>
             <section id="kn-panel" class="kn-panel" aria-label="Review" aria-live="polite" hidden></section>
-            <section aria-labelledby="map-heading">
-              <h2 id="map-heading">Map</h2>
-              <svg id="kn-map" class="kmap" viewBox="0 0 640 340" role="group" aria-label="Interactive knowledge map"></svg>
-              <p id="kn-map-summary" class="meta"></p>
-            </section>
-            <section aria-labelledby="index-heading">
-              <h2 id="index-heading">Semantic index</h2>
-              <div id="kn-index" class="kn-index"></div>
-              <p id="kn-warning" class="status error" role="status" hidden></p>
-            </section>
             <section aria-labelledby="sources-heading">
               <h2 id="sources-heading">Sources</h2>
               <input id="source-filter" type="search" placeholder="Filter sources" aria-label="Filter sources" class="filter">
@@ -247,9 +173,9 @@
       </footer>
     </div>
     <dialog id="find" class="find-dialog" aria-label="Find work">
-      <input id="find-input" type="search" placeholder="Find a conversation, project, or task" aria-label="Find work" autocomplete="off">
+      <input id="find-input" type="search" placeholder="Find a conversation or project" aria-label="Find work" autocomplete="off">
       <ul id="find-results" class="find-results"></ul>
-      <p class="meta find-foot">Searches conversation titles, projects, agents, and task goals. Esc closes.</p>
+      <p class="meta find-foot">Searches conversation titles, projects, and agents. Esc closes.</p>
     </dialog>
     <dialog id="projects-drawer" class="drawer" aria-labelledby="projects-drawer-title">
       <header class="drawer-head">

@@ -131,8 +131,7 @@ class SQLiteStore:
     def list_documents(self) -> list[ImportedDocument]:
         rows = self._connection.execute(
             """SELECT documents.id, documents.display_name, COUNT(DISTINCT pages.id) AS page_count,
-            COUNT(chunks.id) AS chunk_count,
-            COUNT(DISTINCT CASE WHEN pages.extraction_method = 'ocr' THEN pages.id END) AS ocr_page_count
+            COUNT(chunks.id) AS chunk_count
             FROM documents
             LEFT JOIN pages ON pages.document_id = documents.id
             LEFT JOIN chunks ON chunks.page_id = pages.id
@@ -145,19 +144,15 @@ class SQLiteStore:
                 name=row["display_name"],
                 page_count=row["page_count"],
                 chunk_count=row["chunk_count"],
-                ocr_page_count=row["ocr_page_count"],
             )
             for row in rows
         ]
 
-    def collection_health(
-        self, semantic_index_status: str, source_attention: tuple[SourceAttention, ...]
-    ) -> CollectionHealth:
+    def collection_health(self, source_attention: tuple[SourceAttention, ...]) -> CollectionHealth:
         row = self._connection.execute(
             """SELECT COUNT(DISTINCT documents.id) AS document_count,
             COUNT(DISTINCT pages.id) AS page_count,
-            COUNT(chunks.id) AS chunk_count,
-            COUNT(DISTINCT CASE WHEN pages.extraction_method = 'ocr' THEN pages.id END) AS ocr_page_count
+            COUNT(chunks.id) AS chunk_count
             FROM documents
             LEFT JOIN pages ON pages.document_id = documents.id
             LEFT JOIN chunks ON chunks.page_id = pages.id"""
@@ -166,12 +161,10 @@ class SQLiteStore:
             document_count=row["document_count"],
             page_count=row["page_count"],
             chunk_count=row["chunk_count"],
-            ocr_page_count=row["ocr_page_count"],
             unavailable_source_count=sum(item.status == "source unavailable" for item in source_attention),
             changed_source_count=sum(item.status == "source changed since import" for item in source_attention),
             baseline_reindex_count=sum(item.status == "source needs baseline reindex" for item in source_attention),
             stale_chunking_count=sum(item.status == "chunking outdated" for item in source_attention),
-            semantic_index_status=semantic_index_status,
             source_attention=source_attention,
         )
 
@@ -209,8 +202,7 @@ class SQLiteStore:
     def inspect_document(self, document_id: int) -> DocumentInspection | None:
         document_row = self._connection.execute(
             """SELECT documents.id, documents.display_name, COUNT(DISTINCT pages.id) AS page_count,
-            COUNT(chunks.id) AS chunk_count,
-            COUNT(DISTINCT CASE WHEN pages.extraction_method = 'ocr' THEN pages.id END) AS ocr_page_count
+            COUNT(chunks.id) AS chunk_count
             FROM documents
             LEFT JOIN pages ON pages.document_id = documents.id
             LEFT JOIN chunks ON chunks.page_id = pages.id
@@ -262,20 +254,24 @@ class SQLiteStore:
                 name=document_row["display_name"],
                 page_count=document_row["page_count"],
                 chunk_count=document_row["chunk_count"],
-                ocr_page_count=document_row["ocr_page_count"],
             ),
             pages=tuple(pages),
         )
 
-    def list_chunks(self) -> list[Chunk]:
+    def list_chunks(self, chunk_ids: list[int] | None = None) -> list[Chunk]:
+        if chunk_ids == []:
+            return []
+        where = f"WHERE chunks.id IN ({','.join('?' for _ in chunk_ids)})" if chunk_ids is not None else ""
         rows = self._connection.execute(
-            """SELECT chunks.id, documents.id AS document_id, documents.display_name, pages.page_number,
+            f"""SELECT chunks.id, documents.id AS document_id, documents.display_name, pages.page_number,
             pages.section, chunks.text, chunks.char_start, chunks.char_end, pages.extraction_method,
             pages.ocr_confidence
             FROM chunks
             JOIN pages ON pages.id = chunks.page_id
             JOIN documents ON documents.id = pages.document_id
-            ORDER BY chunks.id"""
+            {where}
+            ORDER BY chunks.id""",
+            chunk_ids or (),
         ).fetchall()
         return [
             Chunk(

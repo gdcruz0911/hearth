@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import json
 
-from . import tasks
+from . import runner
 
 LIMIT = 256_000  # Bytes read per call; the page asks again from the returned offset.
 TEXT = 20_000  # Characters kept per item.
@@ -16,12 +16,12 @@ TEXT = 20_000  # Characters kept per item.
 
 def read(task_id: str, run: str, offset: int) -> dict | None:
     """Complete events of one run after `offset`, translated, with the next offset; None for an unknown task."""
-    if not tasks.TASK_ID.match(task_id) or offset < 0:
+    if not runner.TASK_ID.match(task_id) or offset < 0:
         raise ValueError("Unknown task or offset.")
-    task_dir = tasks._home() / "tasks" / task_id
+    task_dir = runner._home() / "tasks" / task_id
     if not (task_dir / "task.json").is_file():
         return None
-    task = tasks._read(task_dir)
+    task = runner._read(task_dir)
     record = next((item for item in task["runs"] if item.get("dir") == run), None)
     if record is None:
         raise ValueError("That run is not one of this task's runs.")  # Only recorded run folders are ever opened.
@@ -40,9 +40,9 @@ def read(task_id: str, run: str, offset: int) -> dict | None:
 
 def diff(task_id: str) -> dict | None:
     """The task's saved diff for the person's dashboard, with its line counts; None for an unknown task."""
-    if not tasks.TASK_ID.match(task_id):
+    if not runner.TASK_ID.match(task_id):
         raise ValueError("Unknown task.")
-    task_dir = tasks._home() / "tasks" / task_id
+    task_dir = runner._home() / "tasks" / task_id
     if not (task_dir / "task.json").is_file():
         return None
     path = task_dir / "diff.patch"
@@ -50,12 +50,12 @@ def diff(task_id: str) -> dict | None:
         return {"task": task_id, "diff": None, "added": 0, "removed": 0, "truncated": False}
     raw = path.read_bytes()
     lines = raw.decode("utf-8", errors="replace").splitlines()
-    shown = raw[:tasks.DIFF_LIMIT]
-    shown = shown if len(raw) <= tasks.DIFF_LIMIT else shown[: shown.rfind(b"\n") + 1]
+    shown = raw[:runner.DIFF_LIMIT]
+    shown = shown if len(raw) <= runner.DIFF_LIMIT else shown[: shown.rfind(b"\n") + 1]
     return {"task": task_id, "diff": shown.decode("utf-8", errors="replace"),
             "added": sum(line.startswith("+") and not line.startswith("+++") for line in lines),
             "removed": sum(line.startswith("-") and not line.startswith("---") for line in lines),
-            "truncated": len(raw) > tasks.DIFF_LIMIT}
+            "truncated": len(raw) > runner.DIFF_LIMIT}
 
 
 def _items(provider: str, line: str) -> list[dict]:
