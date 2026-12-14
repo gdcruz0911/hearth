@@ -1,12 +1,12 @@
 // The workbench shell around the views: the project and conversation sidebar, the Inbox, the work inspector's Activity,
-// the status bar, and Find. It reads only what sessions.js (hearth:sessions) and dashboard.js (hearth:tasks) already
-// fetched, and writes every value with textContent.
+// the status bar, and Find. It reads only what sessions.js (hearth:sessions) already fetched, and writes every value with
+// textContent.
 (() => {
-  const { el, shown, reason, command, ago } = window.Hearth;
+  const { el, shown, ago } = window.Hearth;
   const $ = (id) => document.getElementById(id);
   const AGENTS = { claude: "Claude Code", codex: "Codex", antigravity: "Gemini" };
   const agent = (provider) => AGENTS[provider] || shown(provider);
-  const state = { sessions: [], tasks: [], folded: new Set(), view: null };
+  const state = { sessions: [], folded: new Set(), view: null };
   const NEEDS_SESSION = { failed: "The last reply failed", interrupted: "The last reply was interrupted" };
 
   function stored(key, fallback) {
@@ -50,32 +50,17 @@
 
   function needs() {
     // A conversation needs the keeper while its turn waits on a command approval (ADR-0045), or after a failed or interrupted reply.
-    const sessions = state.sessions.filter((item) => item.asking || NEEDS_SESSION[item.status]).map((item) => ({
+    return state.sessions.filter((item) => item.asking || NEEDS_SESSION[item.status]).map((item) => ({
       route: `sessions/${encodeURIComponent(item.id)}`, status: item.asking ? "waiting" : item.status, title: shown(item.title),
       why: `${item.project} · ${agent(item.provider)} · ${item.asking ? "asks to run a command" : NEEDS_SESSION[item.status]}`, at: item.updated,
     }));
-    const tasks = state.tasks.filter((task) => reason(task)).map((task) => ({
-      route: `tasks/${encodeURIComponent(task.id)}`, task: task.id, status: task.status === "waiting" ? "waiting" : task.status, title: shown(task.goal),
-      why: `${shown(task.project)} · task · ${reason(task)}`, command: command(task), at: task.finished || task.created,
-    }));
-    return [...tasks, ...sessions];
   }
 
   function working() {
-    const sessions = state.sessions.filter((item) => item.status === "running").map((item) => ({
+    return state.sessions.filter((item) => item.status === "running").map((item) => ({
       route: `sessions/${encodeURIComponent(item.id)}`, status: "running", title: shown(item.title), why: `${agent(item.provider)} · ${item.project}`, at: item.updated,
     }));
-    const tasks = state.tasks.filter((task) => task.status === "running" || task.status === "queued").map((task) => ({
-      route: `tasks/${encodeURIComponent(task.id)}`, status: task.status, title: shown(task.goal),
-      why: task.status === "queued" ? `${shown(task.project)} · waiting for a free slot` : `${shown(task.project)} · ${task.active_run ? `${task.active_run.role} by ${task.active_run.provider}` : "task"}`,
-      at: (task.active_run && task.active_run.started) || task.created,
-    }));
-    return [...sessions, ...tasks];
   }
-
-  // ADR-0051: Tasks shows in the sidebar only while a task is at work or waits on the keeper. Not reason() alone: it also
-  // names every stopped task for good, and those stay in the Inbox and Find.
-  const activeTask = (task) => task.questions?.length || (!task.failure && (reason(task) || task.status === "running" || task.status === "queued"));
 
   // ---------- sidebar ----------
 
@@ -135,7 +120,6 @@
     link.dataset.key = `${className}:${item.route}`; // A failed conversation is in Activity twice, under Inbox and Recent.
     const words = el("span");
     words.append(el("strong", "", item.title), el("small", "", item.why));
-    if (item.command) words.append(el("code", "", item.command)); // UI-9: the command where the dashboard has no control yet.
     link.append(dot(item.status || "running"), words);
     if (className === "inbox-row") link.append(icon("chevron"));
     else link.append(el("time", "", ago(item.at)));
@@ -145,7 +129,7 @@
   function attention(list) {
     $("attention-lead").textContent = list.length
       ? "The work that needs a decision or a look, in one place. Choose one to go to it."
-      : "Nothing is waiting for you: no task needs an answer and no conversation's last reply failed.";
+      : "Nothing is waiting for you: no conversation asks to run a command and no last reply failed.";
     refill($("attention-list"), list.map((item) => {
       const li = el("li");
       li.append(row(item, "inbox-row"));
@@ -178,15 +162,12 @@
     attention(list);
     activity(list, busy);
     $("needs-count").textContent = list.length ? String(list.length) : "";
-    $("tasks-link").hidden = !state.tasks.some(activeTask);
     const count = (id, number, words, status) => {
       $(id).replaceChildren(...(number ? [dot(status), el("span", "", words)] : []));
     };
-    const running = busy.filter((item) => item.status === "running").length; // Queued tasks wait for a slot; no agent works on them yet.
+    const running = busy.length;
     count("running-count", running, `${running} agent${running === 1 ? "" : "s"} working`, "running");
     count("waiting-count", list.length, `${list.length} in Inbox`, "waiting");
-    // The Hub shows the same list, so both counts agree.
-    document.dispatchEvent(new CustomEvent("hearth:inbox", { detail: list }));
     if ($("find").open) results();
   }
 
@@ -203,7 +184,7 @@
   }
 
   function inspector(open) {
-    // Beside Conversations and the Inbox only; Tasks, Hub, and Knowledge have panes of their own.
+    // Beside Conversations and the Inbox only; Knowledge has panes of its own.
     const allowed = state.view === "sessions" || state.view === "attention";
     // Changes and Details describe one conversation, and the Inbox has none selected, so it shows Activity only.
     const inbox = state.view === "attention";
@@ -223,12 +204,9 @@
 
   function results() {
     const term = $("find-input").value.trim().toLowerCase();
-    const items = [
-      ...state.sessions.map((item) => ({ route: `sessions/${encodeURIComponent(item.id)}`, status: item.status, title: shown(item.title),
-        why: `${item.project} · ${agent(item.provider)} · conversation`, text: `${item.title} ${item.project} ${agent(item.provider)}` })),
-      ...state.tasks.map((task) => ({ route: `tasks/${encodeURIComponent(task.id)}`, status: task.status, title: shown(task.goal),
-        why: `${shown(task.project)} · task`, text: `${task.goal} ${task.project} ${task.id}` })),
-    ].filter((item) => item.text.toLowerCase().includes(term)).slice(0, 30);
+    const items = state.sessions.map((item) => ({ route: `sessions/${encodeURIComponent(item.id)}`, status: item.status, title: shown(item.title),
+      why: `${item.project} · ${agent(item.provider)} · conversation`, text: `${item.title} ${item.project} ${agent(item.provider)}` }))
+      .filter((item) => item.text.toLowerCase().includes(term)).slice(0, 30);
     refill($("find-results"), items.length ? items.map((item) => {
       const li = el("li");
       const link = el("a");
@@ -236,7 +214,7 @@
       link.append(dot(item.status), el("span", "session-title", item.title), el("small", "", item.why));
       li.append(link);
       return li;
-    }) : [el("li", "empty", term ? "Nothing matches. Try a project or agent name." : "No conversations or tasks yet.")]);
+    }) : [el("li", "empty", term ? "Nothing matches. Try a project or agent name." : "No conversations yet.")]);
   }
 
   function find() {
@@ -250,7 +228,6 @@
   // ---------- wiring ----------
 
   document.addEventListener("hearth:sessions", (event) => { state.sessions = event.detail.sessions || []; render(); });
-  document.addEventListener("hearth:tasks", (event) => { state.tasks = Array.isArray(event.detail.tasks) ? event.detail.tasks : []; render(); });
   document.addEventListener("hearth:view", (event) => {
     state.view = event.detail;
     inspector(narrow() ? !$("work").hidden : wanted());

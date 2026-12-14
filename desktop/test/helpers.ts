@@ -145,12 +145,6 @@ export async function stranger(t: TestContext, port = 0): Promise<{ origin: stri
   return { origin: `http://127.0.0.1:${address.port}`, received };
 }
 
-export function seedTask(home: Scratch, task: Record<string, unknown>): void {
-  const dir = join(home.dir, "hearth/tasks", task.id as string);
-  mkdirSync(dir, { recursive: true });
-  writeFileSync(join(dir, "task.json"), JSON.stringify(task));
-}
-
 export const pause = (ms: number) => new Promise((done) => setTimeout(done, ms));
 
 // Races a promise against a cleared timer so fast exits never keep the Node test process alive for ms.

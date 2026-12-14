@@ -10,7 +10,7 @@ import os
 import re
 from pathlib import Path
 
-from . import tasks
+from . import runner
 
 PROVIDERS = ("claude", "codex", "antigravity")
 NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
@@ -21,7 +21,7 @@ class ProjectError(ValueError):
 
 
 def _file() -> Path:
-    return tasks._home() / "projects.json"
+    return runner._home() / "projects.json"
 
 
 def _read() -> dict:

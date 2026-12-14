@@ -18,7 +18,7 @@ test("with no profile, setup can create a new knowledge base, and the dashboard 
   mkdirSync(join(home.dir, "Knowledge"));
   const { app } = await openApp(t, home, prefix, { profile: false, cwd: desktop, answers: [1, fresh] });
 
-  await windowShowing(app, "Hub");
+  await windowShowing(app, "Conversations");
 
   const profile = JSON.parse(readFileSync(join(home.dir, "hearth/profile.json"), "utf8"));
   assert.equal(profile.database, realpathSync(fresh));
@@ -33,7 +33,7 @@ test("when a new knowledge base cannot be created, setup says why and another lo
   const good = join(home.dir, "Knowledge/hearth.sqlite");
   const { app } = await openApp(t, home, [python, "-m", "hearth.cli"], { profile: false, answers: [1, join(home.dir, "a-file/hearth.sqlite"), 0, 1, good] });
 
-  await windowShowing(app, "Hub");
+  await windowShowing(app, "Conversations");
 
   const dialogs = await asked(app);
   assert.match(dialogs[2].detail, /could not create a knowledge base/);
@@ -67,7 +67,7 @@ test("choosing an existing knowledge base uses it as it is", async (t) => {
   const before = hash(existing);
   const { app } = await openApp(t, home, [python, "-m", "hearth.cli"], { profile: false, answers: [0, existing] });
 
-  await windowShowing(app, "Hub");
+  await windowShowing(app, "Conversations");
 
   assert.equal(JSON.parse(readFileSync(join(home.dir, "hearth/profile.json"), "utf8")).database, realpathSync(existing));
   assert.equal(hash(existing), before, "checking and opening a current knowledge base does not change it");

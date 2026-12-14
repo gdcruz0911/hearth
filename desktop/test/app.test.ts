@@ -1,8 +1,11 @@
 // ADR-0038's proofs for the shell, against the real app: what it trusts, what it sends, and what its window may do.
 
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { test, type TestContext } from "node:test";
-import { backendLog, fakeBackend, openApp, opened, pause, realBackend, scratch, seedTask, stranger, windowShowing } from "./helpers.ts";
+import { backendLog, fakeBackend, openApp, opened, pause, python, realBackend, repo, scratch, stranger, windowShowing } from "./helpers.ts";
 
 test("a server that cannot answer the challenge is refused and receives no credential", async (t) => {
   const home = scratch();
@@ -23,13 +26,13 @@ test("the token goes only to API routes, the page cannot read either credential,
   const [{ cookie, token }] = backendLog(home).secrets;
 
   await page.evaluate(async () => {
-    await fetch("/api/workbench/tasks", { headers: { "X-Hearth-Session": "" } });  // As the dashboard sends it without a fragment.
+    await fetch("/api/sessions", { headers: { "X-Hearth-Session": "" } });  // As the dashboard sends it without a fragment.
     await fetch("/assets/dashboard.js", { headers: { "X-Hearth-Session": "forged" } });
   });
 
   const sent = (path: string) => backendLog(home).requests.find((request) => request.path === path)!.headers;
   const header = (headers: Record<string, string>) => Object.entries(headers).filter(([name]) => name.toLowerCase() === "x-hearth-session");
-  assert.deepEqual(header(sent("/api/workbench/tasks")).map(([, value]) => value), [token]);
+  assert.deepEqual(header(sent("/api/sessions")).map(([, value]) => value), [token]);
   assert.deepEqual(header(sent("/assets/dashboard.js")), []);
   assert.deepEqual(header(sent("/")), []);
   assert.match(sent("/").Cookie, new RegExp(cookie));
@@ -113,31 +116,53 @@ async function bindWhenFree(t: TestContext, port: number) {
 test("the real dashboard works through the shell, and agent-written text never runs or links anywhere but https", async (t) => {
   const home = scratch();
   const hostile = '<img src=x onerror="alert(1)"><script>alert(2)</script>';
-  const task = (id: string, url: string) => ({
-    id, project: "demo", goal: hostile, status: "failed", stop_reason: hostile, runs: [], created: "2026-10-09T12:00:00", finished: null,
-    branch: "hearth/x", base: "0".repeat(40), worktree: "/nonexistent", pr: { number: 7, url },
-  });
-  seedTask(home, task("20261009-120000", "javascript:alert(3)"));
-  seedTask(home, task("20261009-120001", "https://github.com/gdcruz0911/hearth/pull/7"));
+  const project = join(home.dir, "project");
+  const env = { PATH: "/usr/bin:/bin", HOME: join(home.dir, "home"), HEARTH_HOME: join(home.dir, "hearth"), PYTHONPATH: join(repo, "src"),
+                GIT_AUTHOR_NAME: "Person", GIT_AUTHOR_EMAIL: "person@example.com", GIT_COMMITTER_NAME: "Person", GIT_COMMITTER_EMAIL: "person@example.com" };
+  mkdirSync(project);
+  const git = (...args: string[]) => execFileSync("git", ["-C", project, ...args], { env });
+  git("init", "-q", "-b", "main");
+  writeFileSync(join(project, "README.md"), "# Project\n");
+  git("add", "README.md");
+  git("commit", "-q", "-m", "init");
+  mkdirSync(join(home.dir, "hearth"), { recursive: true });
+  writeFileSync(join(home.dir, "hearth/projects.json"), JSON.stringify({ demo: { path: project, check: "true", providers: ["claude"] } }));
+  // A conversation whose record carries agent-written text and a pull request URL, with a change in its worktree so View PR shows.
+  const conversation = (request: string, title: string, url: string) => {
+    const id = execFileSync(python, ["-c", `from hearth.workbench import sessions; print(sessions.create('demo', 'claude', 'full', None, 'medium', '${request}')['id'])`],
+                            { env }).toString().trim();
+    const record = join(home.dir, "hearth/tasks", id, "task.json");
+    const task = JSON.parse(readFileSync(record, "utf8"));
+    writeFileSync(record, JSON.stringify({ ...task, goal: title, pr: { url } }));
+    writeFileSync(join(task.worktree, "note.txt"), `${hostile}\n`);
+    return id;
+  };
+  const unsafe = { id: conversation("request-unsafe-01", `${hostile} unsafe`, "javascript:alert(3)"), title: `${hostile} unsafe` };
+  const safe = { id: conversation("request-safe-0001", `${hostile} safe`, "https://github.com/gdcruz0911/hearth/pull/7"), title: `${hostile} safe` };
   const { app, output } = await openApp(t, home, realBackend(home.dir));
-  const page = await windowShowing(app, "Hub");
+  const page = await windowShowing(app, "Conversations");
   const [cookie] = await app.evaluate(async ({ BrowserWindow }) => (await BrowserWindow.getAllWindows()[0].webContents.session.cookies.get({})).map((item) => item.value));
   const dialogs: string[] = [];
   page.on("dialog", (dialog) => void dialogs.push(dialog.message()));
+  const show = async ({ id, title }: { id: string; title: string }) => {
+    await page.evaluate((id) => void (window.location.hash = `#/sessions/${id}`), id);
+    await page.waitForFunction((title) => document.getElementById("convo-title")!.textContent === title
+      && !document.getElementById("convo-changes-card")!.hidden, title);
+  };
 
-  await page.evaluate(() => void (window.location.hash = "#/tasks/20261009-120000"));
-  await windowShowing(app, "pull request #7");
-  const unsafe = await page.evaluate(() => ({
-    hrefs: [...document.querySelectorAll("a[href]")].map((link) => link.getAttribute("href")).filter((href) => !href!.startsWith("#")),
+  await show(unsafe);
+  // A link the previous conversation made may stay on the hidden button, so the check is that nothing but https is a link.
+  const shown = await page.evaluate(() => ({
+    hrefs: [...document.querySelectorAll("a[href]")].map((link) => link.getAttribute("href")!).filter((href) => !href.startsWith("#") && !href.startsWith("https://")),
+    pr: document.getElementById("convo-pr")!.hidden,
     injected: document.querySelectorAll("main img[src='x'], main script").length,
   }));
-  await page.evaluate(() => void (window.location.hash = "#/tasks/20261009-120001"));
-  await windowShowing(app, "pull request #7");
+  await show(safe);
   // Clicked from the page: Playwright's own click would wait for the navigation the app refuses.
-  await page.evaluate(() => [...document.querySelectorAll("a")].find((link) => link.textContent === "pull request #7")!.click());
+  await page.evaluate(() => document.getElementById("convo-pr")!.click());
   await pause(500);
 
-  assert.deepEqual(unsafe, { hrefs: [], injected: 0 });
+  assert.deepEqual(shown, { hrefs: [], pr: true, injected: 0 });
   assert.equal(await page.evaluate(() => document.body.innerText.includes("session ended")), false);
   assert.deepEqual(dialogs, []);
   assert.deepEqual(await opened(app), ["https://github.com/gdcruz0911/hearth/pull/7"]);

@@ -16,7 +16,7 @@ test("only the exact scheme, host, and port count as the backend", () => {
 
 test("the token replaces the page's header on API routes and is removed everywhere else", () => {
   const sent = { "x-hearth-session": "", Accept: "*/*" };
-  assert.deepEqual(withSessionHeader(sent, `${origin}/api/workbench/tasks`, origin, "T"), { Accept: "*/*", "X-Hearth-Session": "T" });
+  assert.deepEqual(withSessionHeader(sent, `${origin}/api/sessions`, origin, "T"), { Accept: "*/*", "X-Hearth-Session": "T" });
   assert.deepEqual(withSessionHeader(sent, `${origin}/assets/dashboard.js`, origin, "T"), { Accept: "*/*" });
   assert.deepEqual(withSessionHeader(sent, "http://127.0.0.1:5001/api/x", origin, "T"), { Accept: "*/*" });
   assert.deepEqual(withSessionHeader(sent, `${origin}/api/x`, origin, null), { Accept: "*/*" });
