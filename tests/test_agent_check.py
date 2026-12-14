@@ -39,7 +39,7 @@ if os.environ.get("FAKE_SESSION") == "codex-limit":
     os.environ["FAKE_SESSION"] = "check"
 if os.environ.get("FAKE_SESSION") == "check":
     helper = start("mcp-helper")
-    time.sleep(3)
+    time.sleep(float(os.environ.get("FAKE_HELPER_DELAY", "0.15")))
     test = start("-m", "unittest", "discover", "-s", "tests")  # The command line the requested check's Python process shows.
     with open(Path.home() / ".fake-check.jsonl", "a") as log:
         log.write(json.dumps({"agent": Path(sys.argv[0]).name, "helper": helper, "test": test}) + "\\n")
@@ -57,7 +57,15 @@ class AgentCheckTests(unittest.TestCase):
             (bin_dir / name).write_text(f"#!{sys.executable}\nimport sys\nif sys.argv[1:] == ['--version']: print('{name} 9.9'); sys.exit()\n"
                                         f"{SCENARIOS}\n{FAKE}", encoding="utf-8")
             (bin_dir / name).chmod(0o755)
-        environment = {**os.environ, "HOME": str(self.folder), "PATH": f"{bin_dir}:/usr/bin:/bin:/usr/sbin", "FAKE_SESSION": scenario}
+        environment = {
+            **os.environ,
+            "HOME": str(self.folder),
+            "PATH": f"{bin_dir}:/usr/bin:/bin:/usr/sbin",
+            "FAKE_SESSION": scenario,
+            "HEARTH_AGENT_CHECK_POLL": "0.05",
+            "HEARTH_AGENT_CHECK_SETTLE": "0.1",
+            "FAKE_HELPER_DELAY": "0.15",
+        }
         environment.pop("HEARTH_HOME", None)
         environment.pop("HEARTH_TASK", None)  # Inherited inside an agent's turn, it makes the scratch backend refuse to start.
         shown = subprocess.run([sys.executable, str(SCRIPT), *args, "--out", out or str(self.folder / "out")], env=environment, cwd=self.folder,

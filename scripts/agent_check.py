@@ -44,6 +44,8 @@ from hearth.workbench import tasks, transcript  # noqa: E402
 AGENTS = ("claude", "codex")
 TEST_ARGS = "-m unittest discover -s tests"  # The requested check, as its Python process's command line shows it.
 WAIT_SECONDS = 300  # For an agent to start the check; real agents take seconds, a slow sign-in longer.
+POLL_SECONDS = float(os.environ.get("HEARTH_AGENT_CHECK_POLL", "1"))
+SETTLE_SECONDS = float(os.environ.get("HEARTH_AGENT_CHECK_SETTLE", "3"))
 
 
 class Failed(Exception):
@@ -109,11 +111,12 @@ class Check:
             cwd=self.out, stdout=self.log, stderr=self.log, start_new_session=True,
             env={**os.environ, "HEARTH_HOME": str(self.home), "PYTHONPATH": str(self.src)})
         url = None
-        for _ in range(150):
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
             url = next((word for word in (self.out / "backend.log").read_text(encoding="utf-8").split() if "/launch/" in word), None)
             if url:
                 break
-            time.sleep(0.2)
+            time.sleep(min(POLL_SECONDS, 0.2))
         if not url:
             raise Failed("The backend did not start; see backend.log.")
         self.base = f"http://127.0.0.1:{port}/"
@@ -173,14 +176,15 @@ class Check:
             (f", saying: {said[-1]}" if said else ", saying nothing")
 
     def wait_tests(self, *agents: str) -> dict:
-        for _ in range(WAIT_SECONDS):
+        deadline = time.monotonic() + WAIT_SECONDS
+        while time.monotonic() < deadline:
             found = {agent: self.test_command(self.sessions[agent]) for agent in agents}
             if all(found.values()):
                 return found
             ended = [why for agent in agents if not found[agent] and (why := self.ended(agent))]
             if ended:  # It will not start now, so waiting longer would only hide why.
                 raise Failed("The requested check did not start: " + "; ".join(ended))
-            time.sleep(1)
+            time.sleep(POLL_SECONDS)
         others = {agent: list(_programs(self.escaped(self.sessions[agent])).values()) for agent in agents}
         raise Failed(f"The requested check did not start within {WAIT_SECONDS} seconds; other commands below the agents: {others}")
 
@@ -208,7 +212,7 @@ class Check:
         started = time.monotonic()
         self.api("POST", f"sessions/{codex}/stop", {"run": self.run_record(codex)["dir"]})
         seconds = round(time.monotonic() - started, 1)
-        time.sleep(3)
+        time.sleep(SETTLE_SECONDS)
         record = self.run_record(codex)
         self.report["rounds"].append({"name": "A: stop Codex while Claude works", "seconds": seconds, "test_commands": tests, "captured": captured,
                                       "before": before, "after": _snapshot(self.out), "checks": {
@@ -233,7 +237,7 @@ class Check:
         except subprocess.TimeoutExpired as timeout:
             raise Failed("The backend did not stop within 120 seconds of being asked.") from timeout
         seconds = round(time.monotonic() - started, 1)
-        time.sleep(3)
+        time.sleep(SETTLE_SECONDS)
         records = {agent: self.run_record(session) for agent, session in self.sessions.items()}
         self.report["rounds"].append({"name": "B: quit while Codex's check runs", "seconds": seconds, "test_commands": tests, "captured": captured,
                                       "before": before, "after": _snapshot(self.out), "checks": {
