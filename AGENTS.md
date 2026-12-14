@@ -60,4 +60,3 @@ Put short comments next to the code, record verified CLI behavior in [docs/provi
 - [docs/providers.md](docs/providers.md) — Verified `claude`, `codex`, and `agy` CLI flags, modes, and quirks.
 - [docs/commands.md](docs/commands.md) — CLI command reference (verified by `tests/test_cli.py`).
 - [docs/release.md](docs/release.md) — Packaging and release checklist.
-- [docs/agents/review.md](docs/agents/review.md) — Reviewer prompt read by `tasks.py` (temporary until Phase 2 removes the task pipeline).

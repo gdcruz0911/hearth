@@ -204,7 +204,7 @@ function renderAnswer(report) {
   const supported = report.status === "supported";
   const head = el("div", "row-top");
   head.append(el("span", `badge ${supported ? "done" : "cancelled"}`, supported ? "answer found" : "abstained"),
-    el("span", "meta", `${shown(report.retrieval && report.retrieval.mode)} search · index ${shown(report.retrieval && report.retrieval.semantic_index)}`));
+    el("span", "meta", `${shown(report.retrieval && report.retrieval.mode)} search`));
   const parts = [head];
   const evidence = report.evidence || [];
   if (evidence.length) {
@@ -252,7 +252,7 @@ async function loadKnowledge() {
   try {
     const [health, documents] = await Promise.all([api("health"), api("documents")]);
     document.getElementById("health").textContent =
-      `${health.document_count} documents · ${health.chunk_count} chunks · semantic index ${shown(health.semantic_index_status)}`;
+      `${health.document_count} documents · ${health.chunk_count} chunks`;
     const attention = new Map((health.source_attention || []).map((item) => [item.document_id, item.status]));
     fill(document.getElementById("attention"), health.source_attention || [], (item) => {
       const row = el("li", "row row-top");

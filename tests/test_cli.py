@@ -13,25 +13,9 @@ from pathlib import Path
 from unittest import mock
 
 from hearth.cli import main
-from hearth.domain import ExtractedPage, SourceDocument
 from hearth.service import HearthService
 from hearth.runtime import RuntimeProfileError
 from hearth.store import current_database_problem
-
-
-class OcrPdfExtractor:
-    def extract(self, path: Path) -> SourceDocument:
-        return SourceDocument(
-            path=path,
-            pages=(
-                ExtractedPage(
-                    page_number=1,
-                    text="OCR-derived archive metadata.",
-                    extraction_method="ocr",
-                    ocr_confidence=0.92,
-                ),
-            ),
-        )
 
 
 def _metadata_objects(value: object) -> list[dict]:
@@ -74,7 +58,7 @@ class CollectionInspectionCliTests(unittest.TestCase):
 
         self.assertEqual(exit_code, 0)
         self.assertIn(f"{self.document_id}: operations.md", output.getvalue())
-        self.assertIn("pages: 1, chunks: 1, OCR pages: 0", output.getvalue())
+        self.assertIn("pages: 1, chunks: 1", output.getvalue())
         self.assertIn("Next: inspect <document-id>, or search.", output.getvalue())
         self.assertNotIn("The deployment owner is Ada.", output.getvalue())
         self.assertNotIn(str(self.root), output.getvalue())
@@ -122,40 +106,6 @@ class CollectionInspectionCliTests(unittest.TestCase):
         report = json.loads(output.getvalue())
         self.assertEqual((report["status"], report["evidence"], report["scope"]), ("abstained", [], {"recall_roots": ["notes"]}))
 
-    def test_evaluate_questions_writes_records_and_says_what_is_not_evaluated(self) -> None:
-        question_set = self.root / "questions.json"
-        question_set.write_text(json.dumps({"cases": [
-            {"id": "owner", "question": "Who is the deployment owner?", "label": "supported", "quote_contains": "Ada"},
-            {"id": "conflict", "question": "When was it due?", "label": "conflicting evidence", "excluded": True},
-            {"id": "removed", "question": "Who owns it?", "label": "supported", "quote_contains": "Ada", "excluded": True,
-             "exclusion_reason": "source removed"},
-        ]}), encoding="utf-8")
-        records = self.root / "records.jsonl"
-        output = io.StringIO()
-
-        with contextlib.redirect_stdout(output):
-            exit_code = main(["--database", str(self.database), "evaluate-questions", str(question_set), "--out", str(records)])
-
-        self.assertEqual(exit_code, 0)
-        self.assertEqual(len(records.read_text(encoding="utf-8").splitlines()), 3)
-        self.assertIn("supported: 1 of 1 succeeded", output.getvalue())
-        self.assertIn("Not scored: 2 (supported 1, conflicting evidence 1)", output.getvalue())
-        self.assertIn("  removed, labeled supported: excluded, source removed", output.getvalue())
-        self.assertEqual(json.loads(records.read_text(encoding="utf-8").splitlines()[2])["exclusion_reason"], "source removed")
-        self.assertIn("Contradicted premises and conflicting evidence are not evaluated", output.getvalue())
-
-    def test_evaluate_appends_one_line_per_case_with_provenance(self) -> None:
-        corpus = Path(__file__).with_name("fixtures") / "public/baseline-evaluation.json"
-        log = self.root / ".hearth/evals/baseline-evaluation.jsonl"
-
-        with mock.patch.dict(os.environ, {"HOME": str(self.root)}), contextlib.redirect_stdout(io.StringIO()):
-            for _ in range(2):
-                main(["--database", str(self.root / "evaluate.sqlite"), "evaluate", str(corpus)])
-
-        rows = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
-        self.assertEqual([row["case"] for row in rows], ["supported-deployment-owner", "abstained-annual-budget"] * 2)
-        self.assertTrue(all(row["passed"] and row["corpus"]["sha256"] and "retrieval" in row for row in rows))
-
     def test_list_json_prints_one_array_of_document_metadata(self) -> None:
         output = io.StringIO()
 
@@ -165,7 +115,7 @@ class CollectionInspectionCliTests(unittest.TestCase):
         self.assertEqual(exit_code, 0)
         self.assertEqual(
             json.loads(output.getvalue()),
-            [{"id": self.document_id, "name": "operations.md", "page_count": 1, "chunk_count": 1, "ocr_page_count": 0}],
+            [{"id": self.document_id, "name": "operations.md", "page_count": 1, "chunk_count": 1}],
         )
 
     def test_list_json_empty_collection_prints_empty_array(self) -> None:
@@ -198,11 +148,9 @@ class CollectionInspectionCliTests(unittest.TestCase):
         self.assertIn("Documents: 1", output.getvalue())
         self.assertIn("Pages: 1", output.getvalue())
         self.assertIn("Chunks: 1", output.getvalue())
-        self.assertIn("OCR pages needing review: 0", output.getvalue())
         self.assertIn("Source files unavailable: 0", output.getvalue())
         self.assertIn("Sources changed since import: 0", output.getvalue())
         self.assertIn("Sources requiring baseline reindex: 0", output.getvalue())
-        self.assertIn("Semantic index: not configured", output.getvalue())
         self.assertIn("Next: import a document, or search the current collection.", output.getvalue())
         self.assertNotIn("The deployment owner is Ada.", output.getvalue())
         self.assertNotIn(str(self.root), output.getvalue())
@@ -218,9 +166,7 @@ class CollectionInspectionCliTests(unittest.TestCase):
         self.assertEqual(payload["document_count"], 1)
         self.assertEqual(payload["page_count"], 1)
         self.assertEqual(payload["chunk_count"], 1)
-        self.assertEqual(payload["ocr_page_count"], 0)
         self.assertEqual(payload["unavailable_source_count"], 0)
-        self.assertEqual(payload["semantic_index_status"], "not configured")
         self.assertEqual(payload["source_attention"], [])
         for record in _metadata_objects(payload):
             for value in record.values():
@@ -254,9 +200,7 @@ class CollectionInspectionCliTests(unittest.TestCase):
         self.assertEqual(exit_code, 0)
         self.assertIn("Imported document", output.getvalue())
         self.assertIn("security.md", output.getvalue())
-        self.assertIn("Extracted: 1 pages, 1 chunks, 0 OCR pages.", output.getvalue())
-        self.assertIn("Semantic index: not configured.", output.getvalue())
-        self.assertIn("OCR artifacts: not used.", output.getvalue())
+        self.assertIn("Extracted: 1 pages, 1 chunks.", output.getvalue())
 
     def test_profile_create_and_use_keep_runtime_paths_out_of_normal_list_output(self) -> None:
         profile_path = self.root / "runtime" / "hearth.json"
@@ -271,8 +215,6 @@ class CollectionInspectionCliTests(unittest.TestCase):
                     str(profile_path),
                     "--database",
                     str(self.database),
-                    "--relationship-minimum-score",
-                    "0.81",
                 ]
             )
         with contextlib.redirect_stdout(list_output):
@@ -284,30 +226,6 @@ class CollectionInspectionCliTests(unittest.TestCase):
         self.assertIn("Created private runtime profile", create_output.getvalue())
         self.assertIn(f"{self.document_id}: operations.md", list_output.getvalue())
         self.assertNotIn(str(self.root), list_output.getvalue())
-
-    def test_sources_preview_and_import_use_an_explicit_connected_root(self) -> None:
-        source_root = self.root / "Desktop"
-        source_root.mkdir()
-        source_note = source_root / "brief.md"
-        source_note.write_text("# Brief\n\nThe delivery is on Friday.\n", encoding="utf-8")
-        preview_output = io.StringIO()
-        import_output = io.StringIO()
-
-        with contextlib.redirect_stdout(preview_output):
-            preview_exit_code = main(
-                ["--database", str(self.database), "--source-root", str(source_root), "sources", "preview"]
-            )
-        with contextlib.redirect_stdout(import_output):
-            import_exit_code = main(
-                ["--database", str(self.database), "--source-root", str(source_root), "sources", "import"]
-            )
-
-        self.assertEqual(preview_exit_code, 0)
-        self.assertEqual(import_exit_code, 0)
-        self.assertIn("Desktop: 1 new supported files", preview_output.getvalue())
-        self.assertIn("brief.md (Desktop)", preview_output.getvalue())
-        self.assertIn("Imported: 1 files.", import_output.getvalue())
-        self.assertNotIn(str(source_root), preview_output.getvalue())
 
     def test_search_uses_citation_first_output(self) -> None:
         output = io.StringIO()
@@ -321,22 +239,6 @@ class CollectionInspectionCliTests(unittest.TestCase):
         self.assertIn("Sources\n- operations.md, page 1, section Operations", output.getvalue())
         self.assertIn("Evidence: # Operations", output.getvalue())
         self.assertIn("The deployment owner is Ada.", output.getvalue())
-
-    def test_search_marks_ocr_citations_for_review(self) -> None:
-        pdf = self.root / "scanned.pdf"
-        pdf.write_bytes(b"placeholder")
-        service = HearthService(self.database, pdf_extractor=OcrPdfExtractor())
-        service.import_document(str(pdf))
-        service.close()
-        output = io.StringIO()
-
-        with contextlib.redirect_stdout(output):
-            exit_code = main(["--database", str(self.database), "search", "What archive metadata is available?"])
-
-        self.assertEqual(exit_code, 0)
-        self.assertIn("Sources", output.getvalue())
-        self.assertIn("scanned.pdf, page 1", output.getvalue())
-        self.assertIn("OCR warning: verify against the original document (confidence: 0.92).", output.getvalue())
 
     def test_inspect_reports_page_and_chunk_metadata_without_document_text(self) -> None:
         output = io.StringIO()
@@ -442,57 +344,6 @@ class CollectionInspectionCliTests(unittest.TestCase):
             output.getvalue(),
             "No matching document found.\nNext: run list to review imported documents and their IDs.\n",
         )
-
-    def test_inspect_marks_ocr_pages_for_review_without_rendering_text(self) -> None:
-        pdf = self.root / "scanned.pdf"
-        pdf.write_bytes(b"placeholder")
-        service = HearthService(self.database, pdf_extractor=OcrPdfExtractor())
-        document_id = service.import_document(str(pdf))
-        service.close()
-        output = io.StringIO()
-
-        with contextlib.redirect_stdout(output):
-            exit_code = main(["--database", str(self.database), "inspect", str(document_id)])
-
-        self.assertEqual(exit_code, 0)
-        self.assertIn("extraction: ocr", output.getvalue())
-        self.assertIn("OCR confidence: 0.92", output.getvalue())
-        self.assertIn("OCR warning: verify against the original document", output.getvalue())
-        self.assertNotIn("OCR-derived archive metadata.", output.getvalue())
-
-    def test_inspect_json_reports_ocr_provenance_without_document_text(self) -> None:
-        pdf = self.root / "scanned.pdf"
-        pdf.write_bytes(b"placeholder")
-        service = HearthService(self.database, pdf_extractor=OcrPdfExtractor())
-        document_id = service.import_document(str(pdf))
-        service.close()
-        output = io.StringIO()
-
-        with contextlib.redirect_stdout(output):
-            exit_code = main(["--database", str(self.database), "inspect", str(document_id), "--json"])
-
-        self.assertEqual(exit_code, 0)
-        records = _metadata_objects(json.loads(output.getvalue()))
-        self.assertTrue(any(record.get("id") == document_id and record.get("name") == "scanned.pdf" for record in records))
-        self.assertTrue(
-            any(
-                record.get("page_number") == 1
-                and record.get("extraction_method") == "ocr"
-                and record.get("ocr_confidence") == 0.92
-                for record in records
-            )
-        )
-        self.assertNotIn("OCR-derived archive metadata.", output.getvalue())
-        self.assertNotIn(str(self.root), output.getvalue())
-
-    def test_retain_ocr_output_requires_an_output_directory(self) -> None:
-        error = io.StringIO()
-
-        with contextlib.redirect_stderr(error), self.assertRaises(SystemExit) as exit_context:
-            main(["--retain-ocr-output", "list"])
-
-        self.assertEqual(exit_context.exception.code, 2)
-        self.assertIn("--retain-ocr-output requires --ocr-output-directory.", error.getvalue())
 
 
 if __name__ == "__main__":

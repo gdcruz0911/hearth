@@ -613,6 +613,7 @@
     $("convo-badge").replaceChildren(session.status ? badge(session.status) : el("span", "badge other", "new"));
     $("convo-pr").hidden = !safeLink(session.pr);
     if (safeLink(session.pr)) $("convo-pr").href = safeLink(session.pr);
+    else $("convo-pr").removeAttribute("href");
     $("convo-publish").hidden = session.mode === "read";
     const finished = session.turns.filter((turn) => turn.finished).length;
     const key = `${session.id}:${finished}`;

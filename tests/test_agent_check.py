@@ -9,7 +9,7 @@ import time
 import unittest
 from pathlib import Path
 
-from hearth.workbench import tasks
+from hearth.workbench import runner
 from scripts import agent_check
 from test_sessions import FAKE
 
@@ -131,7 +131,7 @@ class AgentCheckTests(unittest.TestCase):
         self.addCleanup(lambda: (helper.kill(), helper.wait()))
         time.sleep(0.2)
         check = agent_check.Check(out, None)
-        check.watched = [{"pid": helper.pid, "identity": tasks._identity(helper.pid), "program": "python"}]
+        check.watched = [{"pid": helper.pid, "identity": runner._identity(helper.pid), "program": "python"}]
 
         check.clean_up()
 

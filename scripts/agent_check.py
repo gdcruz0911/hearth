@@ -39,7 +39,7 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "src"))
-from hearth.workbench import tasks, transcript  # noqa: E402
+from hearth.workbench import runner, transcript  # noqa: E402
 
 AGENTS = ("claude", "codex")
 TEST_ARGS = "-m unittest discover -s tests"  # The requested check, as its Python process's command line shows it.
@@ -140,16 +140,16 @@ class Check:
         self.api("POST", f"sessions/{session}/send", {"message": message, "send": f"check-{time.time_ns()}"})
 
     def run_record(self, session: str) -> dict:
-        return tasks._read(self.home / "tasks" / session)["runs"][-1]
+        return runner._read(self.home / "tasks" / session)["runs"][-1]
 
     def worktree(self, session: str) -> Path:
-        return Path(tasks._read(self.home / "tasks" / session)["worktree"])
+        return Path(runner._read(self.home / "tasks" / session)["worktree"])
 
     def escaped(self, session: str) -> list[int]:
         """The processes below the session's agent outside its group: its commands and helpers, which the bug this checks left running."""
         agent = self.run_record(session).get("pid")
-        found = tasks._processes(tasks._cleanup()) or {}
-        return [pid for pid in tasks._below(found, agent) if found[pid][1] != agent] if agent in found else []
+        found = runner._processes(runner._cleanup()) or {}
+        return [pid for pid in runner._below(found, agent) if found[pid][1] != agent] if agent in found else []
 
     def test_command(self, session: str) -> dict | None:
         """The requested check's own Python process below the agent, with its identity; a helper such as an MCP server, or the
@@ -157,7 +157,7 @@ class Check:
         for pid, command in _commands(self.escaped(session)).items():
             program = command.partition(f" {TEST_ARGS}")[0]
             if program != command and Path(program).name.lower().startswith("python"):
-                identity = tasks._identity(pid)
+                identity = runner._identity(pid)
                 if identity:
                     return {"pid": pid, "identity": identity, "program": Path(program).name}
         return None
@@ -191,7 +191,7 @@ class Check:
     def captured(self, agent: str) -> list[dict]:
         """Every command below the agent with its identity, taken just before it is stopped, to show each ended."""
         captured = [{"pid": pid, "identity": identity, "program": program} for pid, program in _programs(self.escaped(self.sessions[agent])).items()
-                    if (identity := tasks._identity(pid))]
+                    if (identity := runner._identity(pid))]
         self.watched += captured
         return captured
 
@@ -262,7 +262,7 @@ class Check:
             self.log.close()
         # A failure of what this checks; ended so the check never leaves its own work behind, whether it works in the scratch
         # folder or is a captured command, such as a helper, working elsewhere and still running as itself.
-        left = sorted(set(_in(self.out) or []) | {process["pid"] for process in self.watched if tasks._identity(process["pid"]) == process["identity"]})
+        left = sorted(set(_in(self.out) or []) | {process["pid"] for process in self.watched if runner._identity(process["pid"]) == process["identity"]})
         if left:
             self.report["left_after"] = _snapshot(self.out, left)
             for pid in left:
@@ -291,13 +291,13 @@ def _version(agent: str) -> str | None:
 
 def _in(folder: Path) -> list[int] | None:
     """Processes working in the folder, whenever they started; None when they cannot be listed, which fails a check."""
-    cleanup = tasks._cleanup()
-    found = tasks._in_folder(folder, 0, cleanup)
+    cleanup = runner._cleanup()
+    found = runner._in_folder(folder, 0, cleanup)
     return None if cleanup["unchecked"] else found
 
 
 def _paused(folder: Path) -> list[int] | None:
-    found, pids = tasks._processes(tasks._cleanup()), _in(folder)
+    found, pids = runner._processes(runner._cleanup()), _in(folder)
     return None if found is None or pids is None else [pid for pid in pids if "T" in found.get(pid, (0, 0, "", 0))[2]]
 
 
@@ -319,18 +319,18 @@ def _programs(pids: list[int]) -> dict[int, str]:
 
 def _running(process: dict) -> bool:
     """Still the same process, and neither paused nor ended but not yet reaped, which keeps its identity in ps."""
-    state = (tasks._processes(tasks._cleanup()) or {}).get(process["pid"], (0, 0, "Z", 0))[2]
-    return tasks._identity(process["pid"]) == process["identity"] and state[:1] not in ("Z", "T")
+    state = (runner._processes(runner._cleanup()) or {}).get(process["pid"], (0, 0, "Z", 0))[2]
+    return runner._identity(process["pid"]) == process["identity"] and state[:1] not in ("Z", "T")
 
 
 def _ended(captured: list[dict]) -> bool:
     """None of the processes is still running as itself; a reused process ID is another process."""
-    return all(tasks._identity(process["pid"]) != process["identity"] for process in captured)
+    return all(runner._identity(process["pid"]) != process["identity"] for process in captured)
 
 
 def _snapshot(folder: Path, pids: list[int] | None = None) -> list[dict]:
     """Process IDs, groups, states, and programs only; never arguments or environments."""
-    found = tasks._processes(tasks._cleanup()) or {}
+    found = runner._processes(runner._cleanup()) or {}
     if pids is None:
         pids = _in(folder) or []
     programs = _programs(pids)
