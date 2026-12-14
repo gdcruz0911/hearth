@@ -18,35 +18,19 @@ def hearth_home() -> Path:
     return Path(os.environ["HEARTH_HOME"]).expanduser() if os.environ.get("HEARTH_HOME") else Path.home() / ".hearth"
 
 
-def default_source_roots() -> tuple[Path, ...]:
-    """The first three personal folders Hearth may scan after explicit approval."""
-    home = Path.home()
-    return tuple((home / name).resolve() for name in ("Desktop", "Documents", "Downloads"))
-
-
 @dataclass(frozen=True)
 class RuntimeProfile:
     database: Path | None = None
-    embedding_model: Path | None = None
-    index_directory: Path | None = None
-    reranker_model: Path | None = None
-    ocr_output_directory: Path | None = None
-    retain_ocr_output: bool = False
-    relationship_minimum_score: float = 0.72
-    source_roots: tuple[Path, ...] = default_source_roots()
     # Only documents under these folders are handed to agents as recall; none set means recall is refused.
     recall_roots: tuple[Path, ...] = ()
 
 
 _FORMAT = "hearth-runtime-profile-v1"
-_PATH_FIELDS = (
-    "database",
-    "embedding_model",
-    "index_directory",
-    "reranker_model",
-    "ocr_output_directory",
-)
-_FIELDS = {"format", *_PATH_FIELDS, "retain_ocr_output", "relationship_minimum_score", "source_roots", "recall_roots"}
+_FIELDS = {"format", "database", "recall_roots"}
+_LEGACY_FIELDS = {
+    "embedding_model", "index_directory", "reranker_model", "ocr_output_directory",
+    "retain_ocr_output", "relationship_minimum_score", "source_roots",
+}
 
 
 def load_runtime_profile(path: Path) -> RuntimeProfile:
@@ -59,28 +43,14 @@ def load_runtime_profile(path: Path) -> RuntimeProfile:
         raise RuntimeProfileError("The runtime profile must be UTF-8 encoded.") from exc
     except json.JSONDecodeError as exc:
         raise RuntimeProfileError("The runtime profile is not valid JSON.") from exc
-    if not isinstance(payload, dict) or set(payload) - _FIELDS:
+    if not isinstance(payload, dict) or set(payload) - _FIELDS - _LEGACY_FIELDS:
         raise RuntimeProfileError("The runtime profile contains unsupported settings.")
     if payload.get("format") != _FORMAT:
         raise RuntimeProfileError("The runtime profile format is unsupported.")
 
-    paths = {field: _profile_path(payload, field, profile_path.parent) for field in _PATH_FIELDS}
-    source_roots = _profile_root_paths(payload, profile_path.parent)
-    recall_roots = _profile_root_paths(payload, profile_path.parent, "recall_roots", tuple)
-    retain_ocr_output = payload.get("retain_ocr_output", False)
-    if not isinstance(retain_ocr_output, bool):
-        raise RuntimeProfileError("Runtime profile retain_ocr_output must be true or false.")
-    relationship_minimum_score = payload.get("relationship_minimum_score", 0.72)
-    if isinstance(relationship_minimum_score, bool) or not isinstance(relationship_minimum_score, (int, float)):
-        raise RuntimeProfileError("Runtime profile relationship_minimum_score must be a number.")
-    if not 0 <= relationship_minimum_score <= 1:
-        raise RuntimeProfileError("Runtime profile relationship_minimum_score must be between zero and one.")
     return RuntimeProfile(
-        **paths,
-        retain_ocr_output=retain_ocr_output,
-        relationship_minimum_score=float(relationship_minimum_score),
-        source_roots=source_roots,
-        recall_roots=recall_roots,
+        database=_profile_path(payload, "database", profile_path.parent),
+        recall_roots=_profile_roots(payload, profile_path.parent),
     )
 
 
@@ -88,19 +58,10 @@ def write_runtime_profile(path: Path, profile: RuntimeProfile) -> Path:
     profile_path = path.expanduser().resolve()
     if profile_path.exists():
         raise RuntimeProfileError("Refusing to overwrite an existing runtime profile.")
-    if not 0 <= profile.relationship_minimum_score <= 1:
-        raise RuntimeProfileError("Runtime profile relationship_minimum_score must be between zero and one.")
     profile_path.parent.mkdir(parents=True, exist_ok=True)
-    payload: dict[str, object] = {
-        "format": _FORMAT,
-        "retain_ocr_output": profile.retain_ocr_output,
-        "relationship_minimum_score": profile.relationship_minimum_score,
-    }
-    for field in _PATH_FIELDS:
-        value = getattr(profile, field)
-        if value is not None:
-            payload[field] = str(value.expanduser().resolve())
-    payload["source_roots"] = [str(value.expanduser().resolve()) for value in _unique_paths(profile.source_roots)]
+    payload: dict[str, object] = {"format": _FORMAT}
+    if profile.database is not None:
+        payload["database"] = str(profile.database.expanduser().resolve())
     if profile.recall_roots:
         payload["recall_roots"] = [str(value.expanduser().resolve()) for value in _unique_paths(profile.recall_roots)]
     try:
@@ -120,14 +81,12 @@ def _profile_path(payload: dict[object, object], field: str, base_directory: Pat
     return (base_directory / candidate).resolve() if not candidate.is_absolute() else candidate.resolve()
 
 
-def _profile_root_paths(
-    payload: dict[object, object], base_directory: Path, field: str = "source_roots", default=default_source_roots
-) -> tuple[Path, ...]:
-    value = payload.get(field)
+def _profile_roots(payload: dict[object, object], base_directory: Path) -> tuple[Path, ...]:
+    value = payload.get("recall_roots")
     if value is None:
-        return default()
+        return ()
     if not isinstance(value, list) or any(not isinstance(item, str) or not item for item in value):
-        raise RuntimeProfileError(f"Runtime profile {field} must be a list of non-empty path strings.")
+        raise RuntimeProfileError("Runtime profile recall_roots must be a list of non-empty path strings.")
     roots = []
     for item in value:
         candidate = Path(item).expanduser()

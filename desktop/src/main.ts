@@ -5,7 +5,7 @@ import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { get, launch, type Backend } from "./backend.js";
+import { launch, type Backend } from "./backend.js";
 import { isExternalLink, isOwned, withSessionHeader } from "./guard.js";
 import { backendCommand, hearthHome, profilePath, profilePresent, type BackendCommand } from "./runtime.js";
 
@@ -111,7 +111,7 @@ function stopped(backend: Running, how: string): void {
   backend.handshake = { ...backend.handshake, cookie: "", token: "" };
   void backend.session.clearStorageData();
   if (quitting) return;
-  showStopped(`Hearth's backend stopped (${how}). Tasks keep running in their own processes. Choose Hearth > Restart Backend to start it again.`);
+  showStopped(`Hearth's backend stopped (${how}). Choose Hearth > Restart Backend to start it again.`);
 }
 
 function showStopped(reason: string): BrowserWindow {
@@ -180,20 +180,6 @@ app.on("web-contents-created", (_event, contents) => {
   });
 });
 
-// "unknown" when the backend cannot say, which is never taken to mean no rebuild is running.
-async function rebuildState(backend: Running): Promise<"running" | "idle" | "unknown"> {
-  try {
-    const reply = await get(`${backend.origin}/api/semantic-index`, {
-      Cookie: `${backend.handshake.cookie_name}=${backend.handshake.cookie}`, "X-Hearth-Session": backend.handshake.token,
-    });
-    const status = (JSON.parse(reply.body) as { job?: { status?: unknown } }).job?.status;
-    if (reply.status !== 200 || typeof status !== "string") return "unknown";
-    return status === "running" || status === "cancelling" ? "running" : "idle";
-  } catch {
-    return "unknown";
-  }
-}
-
 // ADR-0044: drafts typed just before quitting are saved before the backend stops. Whether they all were is the page's answer;
 // a failed save, or no answer within five seconds, counts as not saved, so the keeper is asked rather than losing the text.
 async function draftsSaved(): Promise<boolean> {
@@ -232,19 +218,10 @@ async function reload(): Promise<void> {
   if (target && (await draftsKept("Reload Without Saving")) && !target.isDestroyed()) target.webContents.reload();
 }
 
-// Quitting stops only the backend's own process, never its group, so resumed task loops keep running (ADR-0038).
+// Save drafts before signalling the backend and wait for it to exit.
 async function quit(): Promise<void> {
-  const backend = running;
-  const state = backend ? await rebuildState(backend) : "idle";
-  if (state !== "idle") {
-    const { response } = await dialog.showMessageBox({
-      type: "warning", buttons: ["Keep Running", "Quit"], defaultId: 0, cancelId: 0,
-      message: state === "running" ? "A semantic-index rebuild is running." : "Hearth could not check whether a semantic-index rebuild is running.",
-      detail: "Quitting cancels any rebuild and leaves the current index as it was. Hearth waits until the rebuild has stopped and cleaned up.",
-    });
-    if (response === 0) return;
-  }
   if (!(await draftsKept("Quit Without Saving"))) return;
+  const backend = running;
   quitting = true;
   if (backend && backend.child.exitCode === null && backend.child.signalCode === null) {
     const exited = new Promise((resolve) => backend.child.once("exit", resolve));

@@ -1,8 +1,7 @@
-// ADR-0038's lifecycle, against the real app: reload, closing and reopening, a second launch, and quitting during a rebuild.
+// ADR-0038's lifecycle, against the real app: reload, closing and reopening, a second launch.
 
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import electronPath from "electron";
@@ -56,57 +55,22 @@ test("a second launch focuses the running app instead of starting another backen
   assert.deepEqual(visible, [false]);
 });
 
-test("quitting during a rebuild asks first, and exits only after the backend has released it", async (t) => {
+test("quitting flushes the page draft before stopping its backend", async (t) => {
   const home = scratch();
-  const { app } = await openApp(t, home, fakeBackend, { env: { FAKE_BACKEND_MODE: "rebuilding" } });
-  await windowShowing(app, "fake dashboard");
-  const answer = (response: number) => app.evaluate(({ dialog }, chosen) => {
-    const asked = ((globalThis as unknown as { asked?: string[] }).asked ??= []);
-    dialog.showMessageBox = (async (options: Electron.MessageBoxOptions) => (asked.push(options.message), { response: chosen, checkboxChecked: false })) as typeof dialog.showMessageBox;
-  }, response);
-
-  await answer(0);  // Keep Running.
-  await app.evaluate(({ app }) => app.quit());
-  await pause(500);
-  const kept = { backend: alive(backendLog(home).secrets[0].pid), windows: await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length),
-                 asked: await app.evaluate(() => (globalThis as unknown as { asked: string[] }).asked) };
-  await answer(1);  // Quit.
-  const exited = new Promise<number>((done) => app.process().once("exit", () => done(Date.now() / 1000)));
-  // A second quit while the first waits, like a second Cmd+Q, must neither cut the wait short nor ask again.
-  const askedBefore = kept.asked.length;
-  const askedAgain = await app.evaluate(async ({ app }) => {
-    const asked = (globalThis as unknown as { asked: string[] }).asked;
-    app.quit();
-    await new Promise((done) => setTimeout(done, 200));
-    app.quit();
-    await new Promise((done) => setTimeout(done, 200));
-    return asked.length;
-  }).catch(() => -1);
-  const exitedAt = await exited;
-
-  const released = readFileSync(home.log, "utf8").trim().split("\n").map((line) => JSON.parse(line)).find((line) => "released" in line);
-  assert.deepEqual(kept, { backend: true, windows: 1, asked: ["A semantic-index rebuild is running."] });
-  assert.ok(released, "the backend released the rebuild");
-  assert.ok(released.released <= exitedAt, "the app exited only after the release");
-  assert.equal(askedAgain, askedBefore + 1, "one more question for both quits");
-});
-
-test("when the app cannot tell whether a rebuild runs, quitting asks instead of cancelling it unseen", async (t) => {
-  const home = scratch();
-  const { app } = await openApp(t, home, fakeBackend, { env: { FAKE_BACKEND_MODE: "status-hangs" } });
-  await windowShowing(app, "fake dashboard");
-  await app.evaluate(({ dialog }) => {
-    const asked = ((globalThis as unknown as { asked?: string[] }).asked ??= []);
-    dialog.showMessageBox = (async (options: Electron.MessageBoxOptions) => (asked.push(options.message), { response: 0, checkboxChecked: false })) as typeof dialog.showMessageBox;
+  const { app } = await openApp(t, home, fakeBackend);
+  const page = await windowShowing(app, "fake dashboard");
+  const child = app.process();
+  const backendPid = backendLog(home).secrets[0].pid;
+  await page.evaluate(() => {
+    const page = window as unknown as { Hearth: { flushDrafts: () => Promise<boolean> } };
+    page.Hearth = { flushDrafts: async () => (await fetch("/api/draft-saved")).ok };
   });
 
+  const exited = new Promise<number | null>((resolve) => child.once("exit", resolve));
   await app.evaluate(({ app }) => app.quit());
-  await pause(6_000);  // Past the status request's five-second limit.
-
-  assert.deepEqual(await app.evaluate(() => (globalThis as unknown as { asked: string[] }).asked),
-                   ["Hearth could not check whether a semantic-index rebuild is running."]);
-  assert.equal(alive(backendLog(home).secrets[0].pid), true);
-  await app.evaluate(({ dialog }) => void (dialog.showMessageBox = (async () => ({ response: 1, checkboxChecked: false })) as typeof dialog.showMessageBox));
+  assert.equal(await within(exited, 10_000, "still running"), 0);
+  assert.equal(alive(backendPid), false);
+  assert.ok(backendLog(home).requests.some((request) => request.path === "/api/draft-saved"));
 });
 
 test("clicking Restart twice while a backend starts launches only one", async (t) => {

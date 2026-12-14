@@ -73,63 +73,41 @@ class KeywordIndexTests(unittest.TestCase):
         service.remove_document(str(self.decision))
         self.assertEqual(service.answer("What does ADR-0024 decide?").status, "abstained")
 
-    def test_keyword_only_search_skips_the_semantic_index(self) -> None:
-        from hearth.embedding import IndexCompatibilityError
-
-        class StaleSemanticIndex:
-            searched = 0
-
-            def rebuild(self, chunks, **options) -> None:
-                pass
-
-            def search(self, question, chunks, limit=20):
-                StaleSemanticIndex.searched += 1
-                raise IndexCompatibilityError("The active local semantic index does not match.")
-
-        service = HearthService(self.database, semantic_index=StaleSemanticIndex())
+    def test_search_report_orders_candidates_by_bm25(self) -> None:
+        service = HearthService(self.database)
         self.addCleanup(service.close)
-        service.import_document(str(self.decision))
+        service.import_document(str(self.directory / "other.md"))
+        stronger = self.directory / "garden.txt"
+        stronger.write_text("Garden garden garden.", encoding="utf-8")
+        service.import_document(str(stronger))
 
-        answer = service.answer("ADR-0024", keyword_only=True)
+        report = service.search_report("garden")
 
-        self.assertEqual((answer.status, answer.citations[0].document_name), ("supported", "decision.md"))
-        self.assertEqual(StaleSemanticIndex.searched, 0)
-        with self.assertRaises(IndexCompatibilityError):
-            service.answer("ADR-0024")
+        self.assertEqual(report["retrieval"], {"mode": "keyword"})
+        self.assertEqual([item["document"] for item in report["candidates"]], ["garden.txt", "other.md"])
+        self.assertEqual([item["document"] for item in report["evidence"]], ["garden.txt", "other.md"])
 
-    def test_search_report_lists_a_retrieved_candidate_but_no_evidence_when_the_gate_abstains(self) -> None:
-        from hearth.domain import Evidence
-
-        class UnrelatedSemanticIndex:
-            def rebuild(self, chunks, **options) -> None:
-                pass
-
-            def search(self, question, chunks, limit=20):
-                return [Evidence(chunk=chunks[0], score=0.31)]
-
-            def is_current(self, chunks) -> bool:
-                return True
-
-        service = HearthService(self.database, semantic_index=UnrelatedSemanticIndex())
+    def test_porter_match_is_listed_but_not_cited_when_the_lexical_gate_abstains(self) -> None:
+        service = HearthService(self.database)
         self.addCleanup(service.close)
         service.import_document(str(self.directory / "other.md"))
 
-        report = service.search_report("Which zebra won?")
+        report = service.search_report("gardens")
 
         self.assertEqual((report["status"], report["evidence"], report["gate"]["passed"]), ("abstained", [], False))
-        self.assertEqual([(c["document"], c["cited"]) for c in report["candidates"]], [("other.md", False)])
-        self.assertEqual(report["retrieval"]["mode"], "hybrid")
+        self.assertEqual([(item["document"], item["cited"]) for item in report["candidates"]], [("other.md", False)])
+        self.assertNotIn("Tuesdays", json.dumps(report))
 
-    def scoped_collection(self, semantic_index=None) -> tuple[HearthService, Path]:
+    def scoped_collection(self) -> tuple[HearthService, Path]:
         inside, outside = self.directory / "notes", self.directory / "elsewhere"
         inside.mkdir(); outside.mkdir()
-        service = HearthService(self.database, semantic_index=semantic_index)
+        service = HearthService(self.database)
         self.addCleanup(service.close)
         (inside / "garden.md").write_text("The garden owner is Ada.", encoding="utf-8")
-        service._import_document(str(inside / "garden.md"), rebuild_index=False)
+        service.import_document(str(inside / "garden.md"))
         for number in range(25):  # Better matches outside the scope, more than a page of candidates.
             (outside / f"owner-{number}.md").write_text(f"The garden owner owner owner is person {number}.", encoding="utf-8")
-            service._import_document(str(outside / f"owner-{number}.md"), rebuild_index=False)
+            service.import_document(str(outside / f"owner-{number}.md"))
         return service, inside
 
     def test_recall_within_a_folder_returns_only_its_documents_even_when_outside_matches_are_better(self) -> None:
@@ -144,49 +122,7 @@ class KeywordIndexTests(unittest.TestCase):
         self.assertNotIn(str(self.directory), json.dumps(report))
         self.assertNotIn("garden.md", [item["document"] for item in everything["candidates"]])
 
-    def test_semantic_results_outside_the_folder_are_dropped_before_the_limit(self) -> None:
-        from hearth.domain import Evidence
-
-        class OutsideFirst:
-            def rebuild(self, chunks, **options) -> None:
-                pass
-
-            def is_current(self, chunks) -> bool:
-                return True
-
-            def search(self, question, chunks, limit=20):
-                ranked = sorted(chunks, key=lambda chunk: chunk.document_name == "garden.md")
-                return [Evidence(chunk=chunk, score=1.0) for chunk in ranked][:limit]
-
-        service, inside = self.scoped_collection(OutsideFirst())
-
-        _, record = service.trace("zebra", within=(inside,))
-
-        self.assertEqual(len(record["semantic"]), 1)
-        self.assertEqual(record["within"], ["notes"])
-
-    def test_an_outside_document_never_reaches_the_reranker_or_the_evidence(self) -> None:
-        from hearth.domain import Evidence
-        from hearth.retrieval import IdentityReranker
-
-        class SpyReranker(IdentityReranker):
-            seen: list[str] = []
-
-            def rerank(self, question, candidates, limit=6):
-                SpyReranker.seen += [item.chunk.document_name for item in candidates]
-                return super().rerank(question, candidates, limit)
-
-        class OutsideIsBest:
-            def rebuild(self, chunks, **options) -> None:
-                pass
-
-            def is_current(self, chunks) -> bool:
-                return True
-
-            def search(self, question, chunks, limit=20):
-                ranked = sorted(chunks, key=lambda chunk: chunk.document_name != "secret-plan.md")
-                return [Evidence(chunk=chunk, score=1.0 - rank / 100) for rank, chunk in enumerate(ranked)][:limit]
-
+    def test_scope_excludes_siblings_and_symlinks_targeting_other_folders(self) -> None:
         inside, outside = self.directory / "notes", self.directory / "private"
         inside.mkdir(); outside.mkdir()
         (inside / "garden.md").write_text("The garden owner is Ada.", encoding="utf-8")
@@ -195,21 +131,17 @@ class KeywordIndexTests(unittest.TestCase):
         sibling = self.directory / "notes-archive"
         sibling.mkdir()
         (sibling / "old.md").write_text("The garden owner was Ada's neighbour.", encoding="utf-8")
-        service = HearthService(self.database, semantic_index=OutsideIsBest(), reranker=SpyReranker())
+        service = HearthService(self.database)
         self.addCleanup(service.close)
         for path in (inside / "garden.md", outside / "secret-plan.md", inside / "linked-plan.md", sibling / "old.md"):
-            service._import_document(str(path), rebuild_index=False)
+            service.import_document(str(path))
 
         report = service.search_report("Who is the garden owner?", within=(inside,))
         _, record = service.trace("Who is the garden owner?", within=(inside,))
-        allowed = {chunk.id for chunk in service._store.list_chunks() if chunk.document_name == "garden.md"}
-
-        self.assertEqual(set(SpyReranker.seen), {"garden.md"})
+        self.assertEqual(len(record["keyword"]), 1)
+        self.assertEqual(record["keyword"], record["citations"])
         self.assertEqual({item["document"] for item in report["evidence"] + report["candidates"]}, {"garden.md"})
         self.assertNotIn("Lin", json.dumps(report))
-        for stage in ("keyword", "semantic", "fused", "reranked"):
-            ids = [entry if isinstance(entry, int) else entry[0] for entry in record[stage]]
-            self.assertTrue(set(ids) <= allowed, stage)
 
     def test_no_recall_roots_retrieves_nothing(self) -> None:
         service = HearthService(self.database)
