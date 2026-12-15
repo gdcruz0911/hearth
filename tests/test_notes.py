@@ -74,6 +74,10 @@ class NotesTests(unittest.TestCase):
         self.assertEqual(notes.search_notes(self.service, self.root, "tomatoes")["hits"], [])
         self.assertEqual(notes.search_notes(self.service, self.root, "peppers")["hits"][0]["location"], "notes/garden.md")
         self.assertEqual([p.name for p in (self.root / "notes").iterdir()], ["garden.md"])  # no temp file left behind
+        self.assertEqual((self.root / "notes/garden.md").stat().st_mode & 0o777, 0o644)
+        os.chmod(self.root / "notes/garden.md", 0o600)
+        notes.save_note(self.service, self.root, "notes/garden.md", "kept private")
+        self.assertEqual((self.root / "notes/garden.md").stat().st_mode & 0o777, 0o600)
 
     def test_saving_a_blank_note_keeps_the_file_and_drops_its_index_row(self) -> None:
         notes.save_note(self.service, self.root, "daily/2026-12-15.md", "Standup moved to ten.")

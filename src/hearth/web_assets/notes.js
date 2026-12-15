@@ -138,12 +138,18 @@
     });
   }
 
+  async function exists(path) {
+    try { await H().api(ROUTES.read(path)); return true; } catch { return false; }
+  }
+
   function save(event) {
     return attempt(async () => {
       const path = (els.path?.value || "").trim() || state.path;
       if (!path) throw new Error("Name the note first, like notes/idea.md.");
       // Renaming is its own button, so Save always writes where the note already lives.
       const target = state.draft || !state.path ? path : state.path;
+      // A draft may be named after a note that exists, even one the list has not loaded yet, so ask before replacing it.
+      if (state.draft && await exists(target) && !window.confirm(`Replace ${target}?`)) return;
       const content = els.text.value;
       const result = await H().api(ROUTES.save, { path: target, content });
       hold(result.note.path, content, false);

@@ -7,6 +7,7 @@ each list or search by comparing file size and mtime, so there is no watcher or 
 from __future__ import annotations
 
 import os
+import stat
 import tempfile
 from pathlib import Path, PurePosixPath
 
@@ -112,9 +113,9 @@ def sync_index(service: HearthService, notes_root: Path | None = None) -> dict[s
         if _is_note(rel):
             service.remove_note(root / rel, root)
             removed.append(rel.as_posix())
-    for rel, stat in on_disk.items():
+    for rel, info in on_disk.items():
         record = records.get(rel)
-        if record is not None and record[1:] == (stat.st_size, stat.st_mtime_ns):
+        if record is not None and record[1:] == (info.st_size, info.st_mtime_ns):
             continue
         try:
             if service.index_note(root / rel, root):
@@ -151,13 +152,13 @@ def list_notes(service: HearthService, notes_root: Path | None = None) -> dict[s
     root = (notes_root or default_root()).expanduser().resolve()
     sync_index(service, root)
     notes = []
-    for rel, stat in sorted(_walk(root).items()):
+    for rel, info in sorted(_walk(root).items()):
         try:
             title = _title(rel, (root / rel).read_text(encoding="utf-8"))
         except (UnicodeDecodeError, OSError):
             title = rel.stem
         notes.append({"path": rel.as_posix(), "folder": rel.parts[0] if len(rel.parts) > 1 else "", "name": rel.name,
-                      "title": title, "updated": int(stat.st_mtime), "size": stat.st_size})
+                      "title": title, "updated": int(info.st_mtime), "size": info.st_size})
     return {"root": _shown_root(root), "folders": list(FOLDERS), "notes": notes}
 
 
@@ -189,6 +190,8 @@ def save_note(service: HearthService, notes_root: Path | None, rel_path: object,
             handle.write(content)
             handle.flush()
             os.fsync(handle.fileno())
+        # mkstemp makes the file owner-only; keep an existing note's mode, and give a new one the usual 0644.
+        os.chmod(temporary, stat.S_IMODE(path.stat().st_mode) if path.exists() else 0o644)
         os.replace(temporary, path)
     except BaseException:
         Path(temporary).unlink(missing_ok=True)
