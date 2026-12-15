@@ -54,6 +54,43 @@ class HearthService:
     def remove_document(self, raw_path: str) -> bool:
         return self._store.remove_document(_validated_local_path(raw_path))
 
+    def index_note(self, path: Path, root: Path) -> bool:
+        """Index one Markdown note under `root`, or drop its record when the note is blank; True when it is indexed.
+
+        Used by workbench/notes.py, which saves blank notes too, so blank is not an error here as it is for import.
+        """
+        path = _note_path(path, root)
+        try:
+            blank = not path.read_text(encoding="utf-8").strip()
+        except UnicodeDecodeError as exc:
+            raise ImportError("Notes must be UTF-8 encoded.") from exc
+        except OSError as exc:
+            raise ImportError("The note could not be read.") from exc
+        if blank:
+            self._store.remove_document(path)
+            return False
+        self.import_document(str(path))
+        return True
+
+    def remove_note(self, path: Path, root: Path) -> bool:
+        """Drop one note's record, leaving every record outside `root` alone."""
+        return self._store.remove_document(_note_path(path, root))
+
+    def note_records(self, root: Path) -> dict[Path, tuple[int, int | None, int | None]]:
+        """Each indexed document under `root`: its id, and the size and mtime it was indexed at."""
+        root = root.expanduser().resolve()
+        return {path: (document_id, size, mtime_ns) for document_id, _, path, _, size, mtime_ns in self._store.source_records()
+                if path.is_relative_to(root)}
+
+    def note_chunks(self, question: str, paths: dict[int, Path], limit: int) -> list[tuple[Path, Chunk]]:
+        """Chunks ranked by BM25 from the given documents only (id to path), each with its document's path.
+
+        An empty `paths` finds nothing, so a caller can never widen the search to the whole collection by accident.
+        """
+        chunk_ids = self._store.keyword_search(terms(question), limit=limit, document_ids=set(paths))
+        chunks = {chunk.id: chunk for chunk in self._store.list_chunks(chunk_ids)}
+        return [(paths[chunks[i].document_id], chunks[i]) for i in chunk_ids if i in chunks]
+
     def plan_remove_document(self, document_id: int) -> ImportedDocument:
         """Confirm one record exists before an explicit local-record removal."""
         inspection = self.inspect_document(document_id)
@@ -253,6 +290,13 @@ def _validated_local_path(raw_path: str) -> Path:
         return Path(raw_path).expanduser().resolve(strict=False)
     except OSError as exc:
         raise ImportError("A valid local file path is required.") from exc
+
+
+def _note_path(path: Path, root: Path) -> Path:
+    resolved = path.expanduser().resolve()
+    if not resolved.is_relative_to(root.expanduser().resolve()) or resolved.suffix != ".md":
+        raise ImportError("Only Markdown notes inside the notes folder can be indexed here.")
+    return resolved
 
 
 def _source_state(path: Path) -> tuple[str, int, int]:
