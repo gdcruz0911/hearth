@@ -31,7 +31,7 @@ from .runtime import (
 from .service import HearthService
 from .store import NewerDatabaseError, SQLiteStore, current_database_problem
 from .web import HearthWebServer, _document_payload
-from .workbench import projects, sessions, transcript, usage
+from .workbench import notes, projects, sessions, skills, transcript, usage
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -235,7 +235,9 @@ def _run(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
                 return 1
             server = HearthWebServer(service, port=0 if args.desktop else args.port or 8765,
                                      workbench_transcript=transcript.read,
-                                     workbench_sessions=sessions, workbench_projects=projects)
+                                     workbench_sessions=sessions, workbench_projects=projects,
+                                     workbench_notes=notes, notes_root=notes.default_root(),
+                                     workbench_skills=skills)
             signal.signal(signal.SIGTERM, lambda signum, frame: server.request_stop())
             if args.desktop:
                 os.environ["PATH"] = tools.with_tool_dirs(os.environ.get("PATH", ""))

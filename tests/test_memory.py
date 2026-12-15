@@ -412,6 +412,19 @@ class MemoryAndTakeawayTests(unittest.TestCase):
         ]) + "\n", encoding="utf-8")
         self.assertIn("## Takeaway\n\nMessage text\n", sessions.takeaway(session_id)["content"])
 
+    def test_takeaway_uses_final_assistant_message_over_long_progress_commentary(self) -> None:
+        session_id = self.new_session("claude", "read")
+        sessions.send(session_id, "Long commentary check", "send-final-01")
+        detail = self.settled(session_id, 1)
+        events = sessions._dir(session_id) / "runs" / detail["turns"][0]["dir"] / "events.jsonl"
+        events.write_text("\n".join([
+            json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": "Checking files… " + ("x" * 3500)}]}}),
+            json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": "Final verified decision: use stat-based sync."}]}}),
+        ]) + "\n", encoding="utf-8")
+        draft = sessions.takeaway(session_id)
+        self.assertIn("## Takeaway\n\nFinal verified decision: use stat-based sync.\n", draft["content"])
+        self.assertNotIn("Checking files", draft["content"])
+
 
 if __name__ == "__main__":
     unittest.main()

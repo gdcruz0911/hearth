@@ -777,10 +777,10 @@ def _turn_reply(session_id: str, run: dict) -> str:
         offset = page["offset"]
     messages = [text for item in items if item.get("kind") == "message" and (text := (item.get("text") or "").strip())]
     if messages:
-        return "\n\n".join(messages)
+        return messages[-1]
     results = [text for item in items if item.get("kind") == "result" and not item.get("error") and (text := (item.get("text") or "").strip())]
     if results:
-        return "\n\n".join(results)
+        return results[-1]
     return "".join(item.get("text") or "" for item in items if item.get("kind") == "delta").strip()
 
 

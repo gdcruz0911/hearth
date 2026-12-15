@@ -192,6 +192,20 @@ class NotesTests(unittest.TestCase):
         self.assertEqual(notes.search_notes(self.service, self.root, "  ")["hits"], [])
         self.assertEqual(len(notes.search_notes(self.service, self.root, "plan", limit=1)["hits"]), 1)
 
+    def test_replacing_indexed_note_with_external_symlink_prunes_record(self) -> None:
+        outside = self.base / "outside.md"
+        outside.write_text("# Outside\n\nSecret external body.\n", encoding="utf-8")
+        notes.save_note(self.service, self.root, "notes/linkable.md", "# Linkable\n\nUnique token quasar.\n")
+        target = self.root / "notes" / "linkable.md"
+        target.unlink()
+        target.symlink_to(outside)
+
+        listed = notes.list_notes(self.service, self.root)
+        searched = notes.search_notes(self.service, self.root, "quasar")
+
+        self.assertEqual(listed["notes"], [])
+        self.assertEqual(searched["hits"], [])
+
 
 class StoreLockTests(unittest.TestCase):
     def test_threads_share_one_store_without_errors(self) -> None:

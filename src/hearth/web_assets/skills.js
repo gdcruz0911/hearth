@@ -41,7 +41,7 @@
       return node;
     }
 
-    async function run(work, control) {
+    async function run(work, control, rethrow = false) {
       if (busy) return;
       busy = true;
       if (control) control.disabled = true;
@@ -50,10 +50,15 @@
         return await work();
       } catch (error) {
         say(error.message, true);
+        if (rethrow) throw error;
       } finally {
         if (control) control.disabled = false;
         busy = false;
       }
+    }
+
+    function keepChanges() {
+      return !window.Hearth.padDirty?.() || window.confirm("Discard unsaved changes?");
     }
 
     function drawList() {
@@ -64,7 +69,7 @@
       ).map((skill) => {
         const row = el("li", "row");
         const open = button(skill.name, () => {
-          if (busy || selectedName === skill.name) return;
+          if (busy || selectedName === skill.name || !keepChanges()) return;
           selectedName = skill.name;
           selectedRoot = null;
           say("");
@@ -168,7 +173,7 @@
         picker.append(...skill.instances.map((item) => option(item.root, roots[item.root])));
         picker.value = root;
         picker.addEventListener("change", () => {
-          if (busy) {
+          if (busy || !keepChanges()) {
             picker.value = root;
             return;
           }
@@ -184,8 +189,11 @@
           await api("skills/promote", { from_root: root, name });
           selectedRoot = "hearth";
           await refresh();
-        }, event.currentTarget)));
+        }, event.currentTarget), "btn small"));
       }
+      actions.append(button("Open", (event) => run(async () => {
+        await api("skills/open", { root, name });
+      }, event.currentTarget), "btn small"));
       actions.append(removeButton(root, name));
       card.append(actions);
       openEditor(name, instance);
@@ -207,7 +215,7 @@
           say("SKILL.md saved.");
         };
         if (typeof window.Hearth.pad === "function") {
-          window.Hearth.pad(pad, { content: skill.content, onSave: (content) => run(() => save(content)) });
+          window.Hearth.pad(pad, { content: skill.content, onSave: (content) => run(() => save(content), null, true) });
         } else {
           localEditor(skill.content, save);
         }

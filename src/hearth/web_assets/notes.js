@@ -11,10 +11,11 @@
     save: "notes/save", // { path, content }
     rename: "notes/rename", // { from, to }
     remove: "notes/delete", // { path }
+    open: "notes/open", // { path }
   };
   const DRAFT_KEY = "hearth-note-draft";
   const IDS = { view: "notes-view", list: "notes-list", filter: "notes-filter", form: "notes-new-form", newPath: "notes-new-path",
-    pad: "notes-pad", path: "notes-path", save: "notes-save", rename: "notes-rename", remove: "notes-delete", status: "notes-status" };
+    pad: "notes-pad", path: "notes-path", dirty: "notes-dirty", save: "notes-save", rename: "notes-rename", open: "notes-open", remove: "notes-delete", status: "notes-status" };
 
   const H = () => window.Hearth;
   const el = (...args) => H().el(...args);
@@ -57,8 +58,11 @@
   }
 
   function buttons() {
+    const dirty = Boolean(els.text) && isDirty();
+    if (els.dirty) els.dirty.hidden = !dirty;
     if (els.save) els.save.disabled = !state.open;
     if (els.rename) els.rename.disabled = !state.open || state.draft || !state.path;
+    if (els.open) els.open.disabled = !state.open || state.draft || !state.path;
     if (els.remove) els.remove.disabled = !state.open || state.draft || !state.path;
   }
 
@@ -70,9 +74,10 @@
     const editing = name === "edit";
     els.text.hidden = !editing;
     els.preview.hidden = editing;
-    els.editTab.setAttribute("aria-pressed", String(editing));
-    els.previewTab.setAttribute("aria-pressed", String(!editing));
+    els.toggle.textContent = editing ? "Preview" : "Edit";
+    els.toggle.setAttribute("aria-pressed", String(!editing));
     if (!editing) preview();
+    else if (!els.view.hidden) els.text.focus();
   }
 
   // Puts a note in the editor; a draft is anything not yet on disk as shown.
@@ -152,7 +157,12 @@
       if (state.draft && await exists(target) && !window.confirm(`Replace ${target}?`)) return;
       const content = els.text.value;
       const result = await H().api(ROUTES.save, { path: target, content });
-      hold(result.note.path, content, false);
+      // Update only the saved baseline so typing that arrived during the save request stays intact and dirty.
+      Object.assign(state, { path: result.note.path, saved: content, draft: false, open: true });
+      if (els.path) els.path.value = result.note.path;
+      if (!els.preview.hidden) preview();
+      buttons();
+      draw();
       flushDraft();
       say(result.indexed ? "Saved." : "Saved. Blank notes are left out of search.");
       await load();
@@ -169,6 +179,13 @@
       els.text.value = edits; // unsaved edits stay in the editor, still unsaved
       say(`Moved to ${note.path}.`);
       await load();
+    }, event.currentTarget);
+  }
+
+  function openExternal(event) {
+    if (!state.path || state.draft) return;
+    return attempt(async () => {
+      await H().api(ROUTES.open, { path: state.path });
     }, event.currentTarget);
   }
 
@@ -212,23 +229,31 @@
   }
 
   function editor() {
-    const tabs = el("div", "actions");
-    els.editTab = el("button", "btn", "Edit");
-    els.previewTab = el("button", "btn", "Preview");
-    for (const [tab, name] of [[els.editTab, "edit"], [els.previewTab, "preview"]]) {
-      tab.type = "button";
-      tab.addEventListener("click", () => mode(name));
-    }
-    tabs.append(els.editTab, els.previewTab);
-    els.text = el("textarea", "notes-text");
-    els.text.spellcheck = true;
+    const bar = el("div", "pad-bar");
+    els.toggle = el("button", "btn small", "Preview");
+    els.toggle.type = "button";
+    els.toggle.setAttribute("aria-pressed", "false");
+    els.toggle.addEventListener("click", () => mode(els.text.hidden ? "edit" : "preview"));
+    bar.append(els.toggle);
+    els.text = el("textarea", "notes-text pad-text mono");
+    els.text.spellcheck = false;
     els.text.setAttribute("aria-label", "Note");
+    els.text.placeholder = "Select a note on the left, or create a new one to start typing…";
     els.text.addEventListener("input", buttons);
     els.text.addEventListener("keydown", (event) => {
-      if ((event.metaKey || event.ctrlKey) && event.key === "s") { event.preventDefault(); els.save?.click(); }
+      if (event.key === "Tab" && !event.metaKey && !event.ctrlKey && !event.altKey) {
+        event.preventDefault();
+        const start = els.text.selectionStart, end = els.text.selectionEnd;
+        els.text.value = `${els.text.value.slice(0, start)}  ${els.text.value.slice(end)}`;
+        els.text.selectionStart = els.text.selectionEnd = start + 2;
+        buttons();
+      } else if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "s") {
+        event.preventDefault();
+        els.save?.click();
+      }
     });
-    els.preview = el("div", "notes-preview");
-    els.pad.replaceChildren(tabs, els.text, els.preview);
+    els.preview = el("div", "notes-preview pad-preview reply-text md");
+    els.pad.replaceChildren(bar, els.text, els.preview);
     mode("edit");
   }
 
@@ -249,11 +274,13 @@
     els.form?.addEventListener("submit", create);
     els.save?.addEventListener("click", save);
     els.rename?.addEventListener("click", rename);
+    els.open?.addEventListener("click", openExternal);
     els.remove?.addEventListener("click", remove);
     document.addEventListener("hearth:view", (event) => { if (event.detail === "notes") load(); });
     document.addEventListener("hearth:note-draft", offered);
     window.addEventListener("pagehide", flushDraft);
     restore();
     buttons();
+    if (!els.view.hidden) load();
   });
 })();

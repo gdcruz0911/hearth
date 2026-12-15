@@ -9,6 +9,7 @@ import os
 import re
 import shutil
 import stat
+import subprocess
 import tempfile
 import textwrap
 from pathlib import Path
@@ -233,6 +234,20 @@ def save_skill(root: str, name: str, content: str, roots: dict[str, Path] | None
         if temporary is not None:
             temporary.unlink(missing_ok=True)
     return _detail(root, name, content, target_root)
+
+
+def open_skill(root: str, name: str, roots: dict[str, Path] | None = None) -> dict:
+    """Open one skill's SKILL.md in the keeper's default external editor (macOS `open`)."""
+    paths = _roots(roots)
+    file, _ = _require_file(_entry(paths, root, name), paths)
+    try:
+        opened = subprocess.run(["open", str(file)], capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise SkillsError(f"Hearth could not open {name}: {exc}", 500) from None
+    if opened.returncode:
+        reason = (opened.stderr or "").strip().splitlines()[-1:] or [f"open exited with {opened.returncode}"]
+        raise SkillsError(f"Hearth could not open {name}: {reason[0]}", 500)
+    return {"opened": {"root": root, "name": name}}
 
 
 def toggle_skill(name: str, target_root: str, enabled: bool, roots: dict[str, Path] | None = None) -> dict:

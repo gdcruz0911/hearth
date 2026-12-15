@@ -535,7 +535,9 @@
     // Text in a new conversation has no folder to be saved in before its first message, so it always counts as unsaved.
     for (const id of state.drafts.keys()) saveDraft(id);
     await Promise.allSettled([...state.saving]);
-    return [...state.drafts.values()].every((draft) => draft.at <= draft.saved) && !state.fresh?.text.trim();
+    window.HearthNotes?.flushDraft?.();
+    const cleanEditors = !window.HearthNotes?.isDirty?.() && !window.Hearth.padDirty?.();
+    return [...state.drafts.values()].every((draft) => draft.at <= draft.saved) && !state.fresh?.text.trim() && cleanEditors;
   }
   window.Hearth.flushDrafts = flushDrafts;
 

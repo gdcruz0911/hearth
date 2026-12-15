@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import os
 import stat
+import subprocess
 import tempfile
 from pathlib import Path, PurePosixPath
 
@@ -111,7 +112,8 @@ def sync_index(service: HearthService, notes_root: Path | None = None) -> dict[s
     indexed, removed = [], []
     for rel in records.keys() - on_disk.keys():
         if _is_note(rel):
-            service.remove_note(root / rel, root)
+            # Delete by stored document ID so replacing a note with an external symlink still drops the stale record.
+            service.remove_document_by_id(records[rel][0])
             removed.append(rel.as_posix())
     for rel, info in on_disk.items():
         record = records.get(rel)
@@ -165,6 +167,19 @@ def list_notes(service: HearthService, notes_root: Path | None = None) -> dict[s
 def read_note(notes_root: Path | None, rel_path: object) -> dict[str, object]:
     rel, path = _existing(notes_root or default_root(), rel_path)
     return {"note": _payload(rel, path, _read(path))}
+
+
+def open_note(notes_root: Path | None, rel_path: object) -> dict[str, object]:
+    """Open one existing note in the keeper's default external editor (macOS `open`)."""
+    rel, path = _existing(notes_root or default_root(), rel_path)
+    try:
+        opened = subprocess.run(["open", str(path)], capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise NotesError(f"Hearth could not open {rel}: {exc}", 500) from None
+    if opened.returncode:
+        reason = (opened.stderr or "").strip().splitlines()[-1:] or [f"open exited with {opened.returncode}"]
+        raise NotesError(f"Hearth could not open {rel}: {reason[0]}", 500)
+    return {"opened": rel.as_posix()}
 
 
 def _index(service: HearthService, root: Path, path: Path) -> bool:

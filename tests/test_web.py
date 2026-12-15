@@ -26,7 +26,7 @@ from urllib.parse import urlsplit
 from hearth.service import HearthService
 from hearth.store import SQLiteStore
 from hearth.web import HearthWebApplication, HearthWebServer
-from hearth.workbench import projects
+from hearth.workbench import notes, projects, skills
 
 
 HOST = "127.0.0.1:8765"
@@ -207,8 +207,8 @@ class SessionEndpointTests(unittest.TestCase):
                 self.status = status
 
         calls = []
-        def send(*args, attachments=None):
-            calls.append(("send", *args, attachments))
+        def send(*args, attachments=None, memory=None):
+            calls.append(("send", *args, attachments, memory))
             raise Refused("A turn is still running.", 409)
         fake = types.SimpleNamespace(SessionError=Refused, listing=lambda: {"sessions": []}, detail=lambda id: {"id": id},
                                      create=lambda *args: calls.append(("create", *args)) or {"id": "s"}, send=send,
@@ -218,7 +218,8 @@ class SessionEndpointTests(unittest.TestCase):
                                      changes=lambda *args: calls.append(("changes", *args)) or {"files": []},
                                      open_folder=lambda *args: calls.append(("open", *args)) or {"opened": "/w"},
                                      archive=lambda id, force=False: calls.append(("archive", id, force)) or {"id": id, "archived": True},
-                                     queue=lambda *args, attachments=None: calls.append(("queue", *args, attachments)) or {"id": "s"},
+                                     takeaway=lambda id: calls.append(("takeaway", id)) or {"path": "notes/2026-12-15-s.md", "content": "# s\n", "title": "s"},
+                                     queue=lambda *args, attachments=None, memory=None: calls.append(("queue", *args, attachments, memory)) or {"id": "s"},
                                      unqueue=lambda *args: calls.append(("unqueue", *args)) or {"id": "s"})
         app = HearthWebApplication(self.service, "token", workbench_sessions=fake)
         ask = signed_in(app)
@@ -233,26 +234,30 @@ class SessionEndpointTests(unittest.TestCase):
         opened = ask("POST", "/api/sessions/s/open", b"{}")
         open_elsewhere = app.respond("POST", "/api/sessions/s/open", b"{}", {**ask.headers, "Origin": "http://example.test"})
         sent = ask("POST", "/api/sessions/s/send",
-                   b'{"message": "Hi", "send": "send-0002", "draft_at": 5, "model": "opus", "effort": "max", "attachments": [{"name": "a.txt", "data_base64": "YQ=="}]}')
+                   b'{"message": "Hi", "send": "send-0002", "draft_at": 5, "model": "opus", "effort": "max", "attachments": [{"name": "a.txt", "data_base64": "YQ=="}], "memory": [{"location": "notes/a.md", "excerpt": "Fact"}]}')
         chosen = ask("POST", "/api/sessions/s/settings", b'{"model": "opus", "effort": "high"}')
         choose_elsewhere = app.respond("POST", "/api/sessions/s/settings", b"{}", {**ask.headers, "Origin": "http://example.test"})
         queued = ask("POST", "/api/sessions/s/queue",
-                     b'{"message": "Next", "send": "send-0003", "model": "opus", "effort": "low", "attachments": [{"name": "b.png", "data_base64": "Yg=="}]}')
+                     b'{"message": "Next", "send": "send-0003", "model": "opus", "effort": "low", "attachments": [{"name": "b.png", "data_base64": "Yg=="}], "memory": [{"location": "notes/b.md", "excerpt": "Ref"}]}')
         unqueued = ask("POST", "/api/sessions/s/unqueue", b"{}")
         queue_elsewhere = app.respond("POST", "/api/sessions/s/queue", b"{}", {**ask.headers, "Origin": "http://example.test"})
         archived = ask("POST", "/api/sessions/s/archive", b'{"force": true}')
         archive_elsewhere = app.respond("POST", "/api/sessions/s/archive", b"{}", {**ask.headers, "Origin": "http://example.test"})
+        draft_takeaway = ask("POST", "/api/sessions/s/takeaway", b"{}")
+        takeaway_elsewhere = app.respond("POST", "/api/sessions/s/takeaway", b"{}", {**ask.headers, "Origin": "http://example.test"})
 
         self.assertEqual([listed.status, created.status, busy.status, stopped.status, elsewhere.status], [200, 200, 409, 200, 403])
         self.assertEqual([drafted.status, changed.status, opened.status, open_elsewhere.status, sent.status], [200, 200, 200, 403, 409])
         self.assertEqual([chosen.status, choose_elsewhere.status, queued.status, unqueued.status, queue_elsewhere.status], [200, 403, 200, 200, 403])
-        self.assertEqual([archived.status, archive_elsewhere.status], [200, 403])
+        self.assertEqual([archived.status, archive_elsewhere.status, draft_takeaway.status, takeaway_elsewhere.status], [200, 403, 200, 403])
         self.assertEqual(json.loads(busy.body)["error"], "A turn is still running.")
-        self.assertEqual(calls, [("create", "demo", "claude", "edit", None, None, "r1234567"), ("send", "s", "Hi", "send-0001", None, None, None, None),
+        self.assertEqual(json.loads(draft_takeaway.body)["draft"]["path"], "notes/2026-12-15-s.md")
+        self.assertEqual(calls, [("create", "demo", "claude", "edit", None, None, "r1234567"), ("send", "s", "Hi", "send-0001", None, None, None, None, None),
                                  ("stop", "s", "01-session-claude"), ("draft", "s", "Hi", 5), ("changes", "s"), ("open", "s"),
-                                 ("send", "s", "Hi", "send-0002", 5, "opus", "max", [{"name": "a.txt", "data_base64": "YQ=="}]), ("choose", "s", "opus", "high"),
-                                 ("queue", "s", "Next", "send-0003", "opus", "low", [{"name": "b.png", "data_base64": "Yg=="}]), ("unqueue", "s"),
-                                 ("archive", "s", True)])
+                                 ("send", "s", "Hi", "send-0002", 5, "opus", "max", [{"name": "a.txt", "data_base64": "YQ=="}], [{"location": "notes/a.md", "excerpt": "Fact"}]),
+                                 ("choose", "s", "opus", "high"),
+                                 ("queue", "s", "Next", "send-0003", "opus", "low", [{"name": "b.png", "data_base64": "Yg=="}], [{"location": "notes/b.md", "excerpt": "Ref"}]),
+                                 ("unqueue", "s"), ("archive", "s", True), ("takeaway", "s")])
 
     def test_the_transcript_route_passes_conversation_run_and_offset_and_rejects_other_shapes(self) -> None:
         calls = []
@@ -640,7 +645,7 @@ class SessionTests(unittest.TestCase):
 
     def test_the_page_and_its_files_need_the_cookie(self) -> None:
         cookie, _ = self.credentials()
-        for path in ("/", "/assets/dashboard.js", "/assets/knowledge.js"):
+        for path in ("/", "/assets/dashboard.js", "/assets/notes.js", "/assets/skills.js"):
             with self.subTest(path=path):
                 refused = self.app.respond("GET", path, b"", {"Host": HOST})
                 allowed = self.app.respond("GET", path, b"", {"Host": HOST, "Cookie": cookie})
@@ -690,40 +695,43 @@ class DashboardPageTests(unittest.TestCase):
         home = self.call("GET", "/")
 
         self.assertIn(b"Inbox", home.body)
-        for path in ("/knowledge", "/assets/hub.js", "/api/workbench/tasks", "/api/map", "/api/sources", "/api/semantic-index"):
+        for path in ("/knowledge", "/assets/knowledge.js", "/assets/hub.js", "/api/workbench/tasks", "/api/map", "/api/sources", "/api/semantic-index"):
             with self.subTest(path=path):
                 self.assertEqual(self.call("GET", path).status, 404)
 
-    def test_the_knowledge_tab_has_import_and_record_actions(self) -> None:
+    def test_notes_skills_and_memory_controls_are_wired(self) -> None:
         home = self.call("GET", "/").body.decode()
-        script = self.call("GET", "/assets/knowledge.js")
+        notes_script = self.call("GET", "/assets/notes.js")
+        skills_script = self.call("GET", "/assets/skills.js")
 
-        for element in ("kn-import", "kn-panel", "kn-status", "ask-form", "sources"):
+        for element in ("notes-view", "notes-list", "notes-pad", "notes-path", "notes-save", "notes-rename", "notes-open", "notes-delete",
+                        "skills-view", "skills-filter", "skills-search", "skills-list", "skills-detail", "skills-pad", "skills-status",
+                        "convo-takeaway", "convo-memory", "convo-memory-menu", "convo-memory-query", "convo-memory-results", "convo-memory-chips"):
             self.assertIn(f'id="{element}"', home)
-        self.assertIn('src="assets/knowledge.js"', home)
-        self.assertEqual((script.status, script.content_type.split(";")[0]), (200, "application/javascript"))
-        for route in ("import", "/actions/", "previews/"):
-            self.assertIn(route, script.body.decode())
+        self.assertIn('src="assets/notes.js"', home)
+        self.assertIn('src="assets/skills.js"', home)
+        self.assertEqual((notes_script.status, notes_script.content_type.split(";")[0]), (200, "application/javascript"))
+        self.assertEqual((skills_script.status, skills_script.content_type.split(";")[0]), (200, "application/javascript"))
 
     def test_the_removed_answer_route_is_gone(self) -> None:
         self.assertEqual(self.call("POST", "/api/search", b'{"question": "x"}').status, 404)
 
-    def test_the_shell_has_sessions_inbox_and_knowledge_views_and_a_default_view_setting(self) -> None:
+    def test_the_shell_has_sessions_inbox_notes_and_skills_views_and_a_default_view_setting(self) -> None:
         home = self.call("GET", "/").body.decode()
 
-        for view in ("sessions", "attention", "knowledge"):
+        for view in ("sessions", "attention", "notes", "skills"):
             with self.subTest(view=view):
                 self.assertIn(f'href="#/{view}" data-view="{view}"', home)
                 self.assertRegex(home, f'class="view[^"]*" data-view="{view}"')
         self.assertIn('id="default-view"', home)
-        self.assertNotIn('data-view="hub"', home)
-        self.assertNotIn('data-view="tasks"', home)
+        for retired in ("hub", "tasks", "knowledge"):
+            self.assertNotIn(f'data-view="{retired}"', home)
         self.assertIn('src="assets/shell.js"', home)
 
     def test_dashboard_assets_load_nothing_from_another_host_and_never_insert_html(self) -> None:
         for name, kind in (("assets/dashboard.css", "text/css"), ("assets/dashboard.js", "application/javascript"),
-                           ("assets/knowledge.js", "application/javascript"), ("assets/sessions.js", "application/javascript"),
-                           ("assets/shell.js", "application/javascript")):
+                           ("assets/notes.js", "application/javascript"), ("assets/skills.js", "application/javascript"),
+                           ("assets/sessions.js", "application/javascript"), ("assets/shell.js", "application/javascript")):
             with self.subTest(asset=name):
                 response = self.call("GET", f"/{name}")
                 self.assertEqual((response.status, response.content_type.split(";")[0]), (200, kind))
@@ -830,6 +838,92 @@ class SearchReportEndpointTests(unittest.TestCase):
 
         self.assertEqual(status, 400)
         self.assertIn("Enter a question", body["error"])
+
+
+class NotesAndSkillsEndpointTests(unittest.TestCase):
+    """Notes and Skills routes enforce session, Origin, path scope, and the 2 MiB editor body limit."""
+
+    def setUp(self) -> None:
+        self.temporary_directory = tempfile.TemporaryDirectory()
+        self.root = Path(self.temporary_directory.name)
+        self.notes_root = self.root / "Hearth"
+        (self.notes_root / "notes").mkdir(parents=True)
+        self.outside = self.root / "outside.md"
+        self.outside.write_text("# Private\n\nSecret outside zebra token.\n", encoding="utf-8")
+        self.skill_roots = {
+            name: self.root / "skill-roots" / name
+            for name in ("hearth", "claude", "codex", "agents", "gemini")
+        }
+        for folder in self.skill_roots.values():
+            folder.mkdir(parents=True)
+        (self.skill_roots["hearth"] / "demo").mkdir()
+        (self.skill_roots["hearth"] / "demo" / "SKILL.md").write_text("---\nname: demo\ndescription: Demo skill\n---\nBody\n", encoding="utf-8")
+        self.service = HearthService(self.root / "hearth.sqlite")
+        self.service.import_document(str(self.outside))
+        self.addCleanup(self.temporary_directory.cleanup)
+        self.addCleanup(self.service.close)
+        self.app = HearthWebApplication(
+            self.service, "token",
+            workbench_notes=notes, notes_root=self.notes_root,
+            workbench_skills=skills, skills_roots=self.skill_roots,
+        )
+        self.call = signed_in(self.app)
+
+    def test_notes_crud_and_scoped_search_never_leak_external_documents(self) -> None:
+        saved = self.call("POST", "/api/notes/save", json.dumps({"path": "notes/alpha.md", "content": "# Alpha\n\nRemember zebra in Hearth.\n"}).encode())
+        listed = self.call("GET", "/api/notes")
+        read = self.call("GET", "/api/notes/read?path=notes/alpha.md")
+        searched = self.call("POST", "/api/notes/search", json.dumps({"query": "zebra"}).encode())
+        renamed = self.call("POST", "/api/notes/rename", json.dumps({"from": "notes/alpha.md", "to": "notes/beta.md"}).encode())
+        bad_origin = self.app.respond("POST", "/api/notes/save", b'{"path":"notes/x.md","content":"x"}', {**self.call.headers, "Origin": "http://evil.test"})
+        deleted = self.call("POST", "/api/notes/delete", json.dumps({"path": "notes/beta.md"}).encode())
+
+        self.assertEqual([saved.status, listed.status, read.status, searched.status, renamed.status, bad_origin.status, deleted.status],
+                         [200, 200, 200, 200, 200, 403, 200])
+        hits = json.loads(searched.body)["hits"]
+        self.assertEqual([hit["location"] for hit in hits], ["notes/alpha.md"])
+        self.assertNotIn("outside.md", searched.body.decode())
+        self.assertEqual(json.loads(read.body)["note"]["path"], "notes/alpha.md")
+        self.assertEqual(json.loads(deleted.body)["deleted"], "notes/beta.md")
+
+    def test_skills_list_read_both_forms_save_and_toggle_enforcing_origin(self) -> None:
+        listed = self.call("GET", "/api/skills")
+        read_path = self.call("GET", "/api/skills/hearth/demo")
+        read_query = self.call("GET", "/api/skills/read?root=hearth&name=demo")
+        toggled = self.call("POST", "/api/skills/toggle", json.dumps({"name": "demo", "target_root": "claude", "enabled": True}).encode())
+        saved = self.call("POST", "/api/skills/save", json.dumps({"root": "hearth", "name": "demo", "content": "---\nname: demo\n---\nUpdated\n"}).encode())
+        bad_origin = self.app.respond("POST", "/api/skills/toggle", b'{"name":"demo","target_root":"claude","enabled":false}', {**self.call.headers, "Origin": "http://evil.test"})
+
+        self.assertEqual([listed.status, read_path.status, read_query.status, toggled.status, saved.status, bad_origin.status],
+                         [200, 200, 200, 200, 200, 403])
+        self.assertEqual(json.loads(read_path.body)["skill"]["content"], json.loads(read_query.body)["skill"]["content"])
+        self.assertTrue((self.skill_roots["claude"] / "demo").is_symlink())
+        self.assertIn("Updated", (self.skill_roots["hearth"] / "demo" / "SKILL.md").read_text(encoding="utf-8"))
+
+    def test_editor_save_routes_accept_markdown_larger_than_64kb(self) -> None:
+        server = HearthWebServer(self.service, port=0, workbench_notes=notes, notes_root=self.notes_root)
+        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True)
+        thread.start()
+        self.addCleanup(thread.join, 2)
+        self.addCleanup(server.close)
+        parsed = urlsplit(server.url)
+        conn = http.client.HTTPConnection(parsed.hostname, parsed.port, timeout=3)
+        self.addCleanup(conn.close)
+        conn.request("GET", parsed.path)
+        launched = conn.getresponse()
+        launched.read()
+        headers = {
+            "Cookie": launched.getheader("Set-Cookie").split(";")[0],
+            "X-Hearth-Session": launched.getheader("Location").split("#session=")[1],
+            "Origin": f"http://{parsed.hostname}:{parsed.port}",
+            "Content-Type": "application/json",
+        }
+        big = "# Big note\n\n" + ("word " * 18_000) + "\n"  # ~90 KB > 64 KB default cap
+        conn.request("POST", "/api/notes/save", body=json.dumps({"path": "notes/big.md", "content": big}).encode(), headers=headers)
+        response = conn.getresponse()
+        body = response.read()
+        self.assertEqual(response.status, 200, body.decode("utf-8"))
+        self.assertEqual((self.notes_root / "notes" / "big.md").read_text(encoding="utf-8"), big)
 
 
 if __name__ == "__main__":

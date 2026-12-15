@@ -92,7 +92,7 @@ svg:has(> use) { width: 16px; height: 16px; fill: none; stroke: currentColor; st
 .main { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; min-height: 0; overflow: hidden; display: flex; flex-direction: column; position: relative; }
 .main > .view { flex: 1; min-height: 0; }
 .main > .status { margin: 8px 16px 0; }
-.knowledge-view, .attention-view { overflow-y: auto; padding: 28px var(--gutter); }
+.attention-view { overflow-y: auto; padding: 28px var(--gutter); }
 .statusbar { display: flex; align-items: center; gap: 16px; padding: 0 16px; color: var(--muted); font-size: 11px; font-family: var(--mono); }
 .status-item { display: flex; align-items: center; gap: 8px; }
 .status-item:empty { display: none; }
@@ -541,3 +541,62 @@ ol.md-list { list-style: decimal; }
 .attachment-chip > button:hover { color: var(--text); }
 .turn-attachments { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
 .composer.dragover { border-color: var(--ember); }
+
+/* ---------- conversation memory search popover and takeaway button ---------- */
+.takeaway-btn { margin-left: auto; flex-shrink: 0; }
+.work-header .takeaway-btn + .archive-btn { margin-left: 4px; }
+.memory-menu { width: min(360px, calc(100vw - 32px)); padding: 8px; }
+.memory-query { width: 100%; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--text); font: inherit; font-size: 12px; }
+.memory-query:focus { outline: none; border-color: var(--muted); }
+.memory-results { list-style: none; margin: 6px 0 0; padding: 0; max-height: 260px; overflow-y: auto; display: grid; gap: 2px; }
+.memory-results .empty { padding: 8px; margin: 0; font-size: 12px; }
+.memory-hit { width: 100%; display: grid; gap: 2px; padding: 8px; border: 0; border-radius: 6px; background: none; color: var(--text); font: inherit; text-align: left; cursor: pointer; }
+.memory-hit > span:first-child { font-family: var(--mono); font-size: 11px; color: var(--ember); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.memory-hit > small, .memory-hit > span:last-child { color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (hover: hover) and (pointer: fine) { .memory-hit:hover { background: var(--hover); } }
+.memory-chip { border-color: color-mix(in srgb, var(--ember) 35%, var(--line)); }
+
+/* ---------- Notes and Skills: VS Code-style two-pane Markdown editor ---------- */
+.notes-view, .skills-view { display: grid; grid-template-columns: 264px minmax(0, 1fr); min-height: 0; height: 100%; overflow: hidden; }
+.pane-list { display: flex; flex-direction: column; min-height: 0; border-right: 1px solid var(--line-soft); background: var(--panel); }
+.pane-tools { display: grid; gap: 6px; padding: 10px; border-bottom: 1px solid var(--line-soft); }
+.pane-input { width: 100%; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--text); font: inherit; font-size: 12px; }
+.pane-input.mono { font-family: var(--mono); font-size: 11px; }
+.pane-input:focus { outline: none; border-color: var(--muted); }
+.notes-new { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px; }
+.notes-list, .skills-list { flex: 1; min-height: 0; overflow-y: auto; padding: 8px; margin: 0; list-style: none; }
+.notes-group { margin: 0 0 14px; }
+.notes-group h3 { margin: 0 0 4px; padding: 0 8px; font-family: var(--mono); font-size: 11px; color: var(--muted); }
+.notes-group .plain { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }
+.notes-item { width: 100%; display: grid; gap: 2px; padding: 7px 8px; border: 0; border-radius: 6px; background: none; color: var(--text-2); font: inherit; text-align: left; cursor: pointer; }
+.notes-item .goal { font-size: 13px; color: var(--text); }
+.notes-item .meta { margin: 0; font-family: var(--mono); font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.notes-item.current { background: var(--hover); color: var(--text); }
+@media (hover: hover) and (pointer: fine) { .notes-item:hover { background: var(--hover); } }
+.skills-list { display: grid; align-content: start; gap: 4px; }
+.skills-list .row { padding: 6px 8px; border-color: transparent; background: none; }
+.skills-list .row:has([aria-current="true"]) { background: var(--hover); border-color: var(--line-soft); }
+.skills-list .btn.link { width: 100%; justify-content: flex-start; padding: 2px 0; border: 0; background: none; font-family: var(--mono); font-size: 12px; color: var(--text); text-align: left; }
+.skills-list .meta { margin: 2px 0 0; font-size: 11px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.pane-editor { display: flex; flex-direction: column; min-height: 0; min-width: 0; background: var(--bg); }
+.editor-bar { display: flex; align-items: center; gap: 8px; min-height: 44px; padding: 6px 12px; border-bottom: 1px solid var(--line-soft); background: var(--panel); }
+.editor-path { flex: 1; min-width: 120px; padding: 5px 8px; border: 1px solid transparent; border-radius: 6px; background: transparent; color: var(--text); font-family: var(--mono); font-size: 12px; }
+.editor-path:hover, .editor-path:focus { border-color: var(--line); background: var(--bg); outline: none; }
+.editor-actions { display: flex; align-items: center; gap: 6px; flex: none; }
+.editor-status { margin: 0; padding: 6px 14px; border-bottom: 1px solid var(--line-soft); background: var(--panel); font-size: 12px; }
+.dirty-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ember); flex: none; }
+.editor-pad { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.pad-bar { display: flex; align-items: center; justify-content: flex-end; gap: 8px; padding: 6px 12px; border-bottom: 1px solid var(--line-soft); background: var(--panel); }
+.pad-text, .notes-text { flex: 1; width: 100%; min-height: 0; border: 0; padding: 18px 24px; background: var(--bg); color: var(--text); font-family: var(--mono); font-size: 13px; line-height: 1.65; resize: none; outline: none; tab-size: 2; }
+.pad-preview, .notes-preview { flex: 1; min-height: 0; overflow-y: auto; padding: 20px 28px; max-width: 78ch; }
+.skills-detail { padding: 12px 16px; border-bottom: 1px solid var(--line-soft); background: var(--panel); display: grid; gap: 10px; }
+.skills-detail:empty { display: none; }
+.skills-detail .group { margin: 0; font-family: var(--mono); font-size: 14px; }
+.skills-detail .row-top { flex-wrap: wrap; gap: 8px; }
+.skills-detail .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.skills-detail select { padding: 4px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--text); font: inherit; font-size: 12px; }
+.skills-detail .preview { margin-top: 4px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--soft); }
+@media (max-width: 900px) {
+  .notes-view, .skills-view { grid-template-columns: minmax(0, 1fr); grid-template-rows: 220px minmax(0, 1fr); }
+  .pane-list { border-right: 0; border-bottom: 1px solid var(--line-soft); }
+}
