@@ -1,5 +1,5 @@
-// Hearth's app shell: the helpers sessions.js, shell.js, and knowledge.js share (window.Hearth), routing between the
-// Conversations, Inbox, and Knowledge views, and the Knowledge view's ask form and sources.
+// Hearth's app shell: the helpers sessions.js, shell.js, notes.js, and skills.js share (window.Hearth) and routing between
+// the Conversations, Inbox, Notes, and Skills views.
 // Every value is written with textContent, so text agents wrote can never become markup.
 const root = new URL(".", window.location.href).pathname;
 // ADR-0037: the session token arrives once in the URL fragment, is cleared from the address bar, and lives only in this
@@ -8,7 +8,7 @@ const sessionToken = window.location.hash.startsWith("#session=") ? window.locat
 if (sessionToken) history.replaceState(null, "", window.location.pathname);
 const SESSION_LOST = "This dashboard session ended. Quit and reopen the Hearth app, or run hearth web in your terminal.";
 const KNOWN = new Set(["running", "queued", "waiting", "done", "failed", "cancelled", "interrupted"]);
-const VIEWS = ["sessions", "attention", "knowledge"];
+const VIEWS = ["sessions", "attention", "notes", "skills"];
 
 function el(tag, className, text) {
   const node = document.createElement(tag);
@@ -190,110 +190,96 @@ async function api(path, body) {
   return data;
 }
 
-function freshness(source) {
-  const current = source === "current";
-  return el("span", `badge ${current ? "current" : "stale"}`, shown(source));
+const _pads = new Map();
+
+function insertTab(textarea) {
+  const start = textarea.selectionStart, end = textarea.selectionEnd;
+  textarea.value = `${textarea.value.slice(0, start)}  ${textarea.value.slice(end)}`;
+  textarea.selectionStart = textarea.selectionEnd = start + 2;
+  textarea.dispatchEvent(new Event("input", { bubbles: true }));
 }
 
-function where(item) {
-  return `${shown(item.document)} · page ${shown(item.page)} · chunk ${shown(item.chunk_id)}`;
-}
-
-function renderAnswer(report) {
-  const result = document.getElementById("ask-result");
-  const supported = report.status === "supported";
-  const head = el("div", "row-top");
-  head.append(el("span", `badge ${supported ? "done" : "cancelled"}`, supported ? "answer found" : "abstained"),
-    el("span", "meta", `${shown(report.retrieval && report.retrieval.mode)} search`));
-  const parts = [head];
-  const evidence = report.evidence || [];
-  if (evidence.length) {
-    // UI-7: what the evidence check accepted is labeled not verified, apart from what was only retrieved.
-    parts.push(el("h3", "group", "Accepted by the evidence check, not verified"));
-    parts.push(el("p", "meta", shown(report.gate && report.gate.note)));
-    const list = el("ul", "rows");
-    evidence.forEach((item) => {
-      const row = el("li", "row evidence");
-      const top = el("div", "row-top");
-      top.append(el("span", "goal", where(item)), freshness(item.source));
-      const excerpt = el("blockquote", "excerpt", shown(item.excerpt));
-      row.append(top, excerpt);
-      if (shown(item.excerpt).length > 400) {
-        const toggle = el("button", "more", "Show all");
-        toggle.type = "button";
-        toggle.addEventListener("click", () => {
-          toggle.textContent = excerpt.classList.toggle("open") ? "Show less" : "Show all";
-        });
-        row.append(toggle);
-      }
-      list.append(row);
-    });
-    parts.push(list);
-  } else {
-    parts.push(el("p", "meta", "Hearth found no excerpt it could cite, so it does not answer."));
+function padDirty() {
+  for (const [container, check] of _pads) {
+    if (!container.isConnected || !container.contains(check.text)) _pads.delete(container);
+    else if (check.isDirty()) return true;
   }
-  const others = (report.candidates || []).filter((item) => !item.cited);
-  if (others.length) {
-    const more = el("details", "candidates");
-    more.append(el("summary", "", `Also retrieved, not cited (${others.length}); text not shown`));
-    const list = el("ul", "rows");
-    others.forEach((item) => {
-      const row = el("li", "row-top candidate");
-      row.append(el("span", "goal", where(item)), freshness(item.source));
-      list.append(row);
-    });
-    more.append(list);
-    parts.push(more);
-  }
-  result.replaceChildren(...parts);
+  return false;
 }
 
-async function loadKnowledge() {
-  try {
-    const [health, documents] = await Promise.all([api("health"), api("documents")]);
-    document.getElementById("health").textContent =
-      `${health.document_count} documents · ${health.chunk_count} chunks`;
-    const attention = new Map((health.source_attention || []).map((item) => [item.document_id, item.status]));
-    fill(document.getElementById("attention"), health.source_attention || [], (item) => {
-      const row = el("li", "row row-top");
-      row.append(el("span", "goal", shown(item.document_name)), freshness(item.status));
-      return row;
-    }, "Every source is current.");
-    const all = documents.documents || [];
-    const filter = document.getElementById("source-filter");
-    const draw = () => {
-      const term = filter.value.trim().toLowerCase();
-      const matching = all.filter((item) => String(item.name).toLowerCase().includes(term));
-      fill(document.getElementById("sources"), matching, (item) => {
-        const row = el("li", "source");
-        const open = el("button", "link-button", "Details");
-        open.type = "button";
-        open.addEventListener("click", () => document.dispatchEvent(new CustomEvent("hearth:source", { detail: item.id })));
-        row.append(el("span", "goal", shown(item.name)), el("span", "meta", item.page_count === 1 ? "1 page" : `${shown(item.page_count)} pages`),
-          freshness(attention.get(item.id) || "current"), open);
-        return row;
-      }, term ? "No source matches." : "No sources imported yet.");
-    };
-    filter.oninput = draw;
-    draw();
-  } catch (error) {
-    document.getElementById("health").textContent = error.message;
+// Reusable VS Code-style Markdown editor: opens straight into full-height Edit mode, with Tab indentation, ⌘S save,
+// an unsaved dot, and an optional Preview toggle rendered safely via rich().
+function pad(container, { content = "", onSave = null, onChange = null, label = "Markdown", showSave = true } = {}) {
+  let saved = String(content), editing = true;
+  const bar = el("div", "pad-bar");
+  const dirty = el("span", "dirty-dot");
+  dirty.title = "Unsaved changes";
+  dirty.hidden = true;
+  const toggle = el("button", "btn small", "Preview");
+  toggle.type = "button";
+  toggle.setAttribute("aria-pressed", "false");
+  let saveBtn = null;
+  if (showSave && onSave) {
+    saveBtn = el("button", "btn small primary", "Save");
+    saveBtn.type = "button";
+    saveBtn.disabled = true;
   }
-}
+  const text = el("textarea", "pad-text mono");
+  text.spellcheck = false;
+  text.setAttribute("aria-label", label);
+  text.value = saved;
+  const preview = el("div", "pad-preview reply-text md");
+  preview.hidden = true;
 
-function knowledge() {
-  const form = document.getElementById("ask-form");
-  form.addEventListener("submit", async (event) => {
-    event.preventDefault();
-    const question = document.getElementById("ask-question").value;
-    const result = document.getElementById("ask-result");
-    result.replaceChildren(el("p", "meta", "Searching your collection."));
+  const isDirty = () => text.value !== saved;
+  const sync = () => {
+    const changed = isDirty();
+    dirty.hidden = !changed;
+    if (saveBtn) saveBtn.disabled = !changed;
+  };
+  const setMode = (edit) => {
+    editing = edit;
+    text.hidden = !editing;
+    preview.hidden = editing;
+    toggle.textContent = editing ? "Preview" : "Edit";
+    toggle.setAttribute("aria-pressed", String(!editing));
+    if (editing) text.focus();
+    else preview.replaceChildren(...rich(text.value));
+  };
+  const save = async () => {
+    if (!onSave || !isDirty()) return;
+    const value = text.value;
+    text.readOnly = true;
+    if (saveBtn) saveBtn.disabled = true;
     try {
-      renderAnswer(await api("search/report", { question }));
-    } catch (error) {
-      result.replaceChildren(el("p", "status error", error.message));
+      await onSave(value);
+      saved = value;
+    } catch {
+      // Caller surfaces the error; keep saved unchanged so retry and quit guard stay active.
+    } finally {
+      text.readOnly = false;
+      sync();
+    }
+  };
+  toggle.addEventListener("click", () => setMode(!editing));
+  saveBtn?.addEventListener("click", save);
+  text.addEventListener("input", () => {
+    sync();
+    onChange?.(text.value);
+  });
+  text.addEventListener("keydown", (event) => {
+    if (event.key === "Tab" && !event.metaKey && !event.ctrlKey && !event.altKey) {
+      event.preventDefault();
+      insertTab(text);
+    } else if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "s") {
+      event.preventDefault();
+      save();
     }
   });
+  bar.append(...(saveBtn ? [dirty, saveBtn] : [dirty]), toggle);
+  container.replaceChildren(bar, text, preview);
+  _pads.set(container, { text, isDirty });
+  return { text, preview, isDirty, setMode };
 }
 
 function live(ok, text) {
@@ -311,11 +297,13 @@ function store(key, value) {
 
 function route() {
   // UI-6: one shell; the hash names the view, and an empty hash opens the person's default view.
-  const [asked] = window.location.hash.replace(/^#\//, "").split("/").map(decodeURIComponent);
+  const [raw] = window.location.hash.replace(/^#\//, "").split("/").map(decodeURIComponent);
+  const asked = raw === "knowledge" ? "notes" : raw;
   // ADR-0041: the first launch opens on Sessions; later ones on the chosen view, or by default the last one used.
-  const opening = stored("hearth-default-view", "last");
-  // An older saved choice of Tasks or Hub, views that are gone, falls back to Conversations.
-  const start = [opening, stored("hearth-last-view", "sessions")].find((name) => VIEWS.includes(name)) || "sessions";
+  const normalize = (name) => (name === "knowledge" ? "notes" : name);
+  const opening = normalize(stored("hearth-default-view", "last"));
+  // An older saved choice of Tasks or Hub, views that are gone, falls back to Conversations; Knowledge moves to Notes.
+  const start = [opening, normalize(stored("hearth-last-view", "sessions"))].find((name) => VIEWS.includes(name)) || "sessions";
   const view = VIEWS.includes(asked) ? asked : start;
   store("hearth-last-view", view);
   document.querySelectorAll(".view").forEach((node) => {
@@ -328,7 +316,6 @@ function route() {
     node.hidden = !show;
   });
   document.dispatchEvent(new CustomEvent("hearth:view", { detail: view }));
-  if (view === "knowledge") loadKnowledge();
   document.querySelectorAll(".nav-item").forEach((link) => {
     const current = link.dataset.view === view;
     link.classList.toggle("current", current);
@@ -338,7 +325,8 @@ function route() {
 
 function defaultView() {
   const select = document.getElementById("default-view");
-  select.value = stored("hearth-default-view", "last");
+  const saved = stored("hearth-default-view", "last");
+  select.value = saved === "knowledge" ? "notes" : saved;
   if (select.selectedIndex < 0) select.value = "last"; // An older saved choice of Tasks or Hub, which are no longer offered.
   select.addEventListener("change", () => store("hearth-default-view", select.value));
 }
@@ -360,10 +348,9 @@ function theme() {
   apply();
 }
 
-window.Hearth = { el, shown, badge, safeLink, api, root, loadKnowledge, ago, time, span, files, rich };
+window.Hearth = { el, shown, badge, safeLink, api, root, ago, time, span, files, rich, pad, padDirty };
 
 theme();
 defaultView();
-knowledge();
 route();
 window.addEventListener("hashchange", route);
