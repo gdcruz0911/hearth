@@ -145,9 +145,11 @@
                 <span id="notes-dirty" class="dirty-dot" title="Unsaved changes" hidden></span>
                 <div class="editor-actions">
                   <button id="notes-save" class="btn small primary" type="button" disabled>Save</button>
-                  <button id="notes-rename" class="btn small" type="button" disabled>Rename</button>
-                  <button id="notes-open" class="btn small" type="button" disabled>Open</button>
-                  <button id="notes-delete" class="btn small danger" type="button" disabled>Delete</button>
+                  <span class="action-sep" aria-hidden="true"></span>
+                  <button id="notes-rename" class="btn small ghost" type="button" disabled>Rename</button>
+                  <button id="notes-open" class="btn small ghost" type="button" disabled>Open</button>
+                  <span class="action-sep" aria-hidden="true"></span>
+                  <button id="notes-delete" class="btn small ghost danger" type="button" disabled>Delete</button>
                 </div>
               </header>
               <p id="notes-status" class="status editor-status" role="status" aria-live="polite" hidden></p>
