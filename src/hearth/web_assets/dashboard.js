@@ -190,6 +190,16 @@ async function api(path, body) {
   return data;
 }
 
+function icon(name, className) {
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  if (className) svg.setAttribute("class", className);
+  svg.setAttribute("aria-hidden", "true");
+  const use = document.createElementNS("http://www.w3.org/2000/svg", "use");
+  use.setAttribute("href", `#i-${name}`);
+  svg.append(use);
+  return svg;
+}
+
 const _pads = new Map();
 
 function insertTab(textarea) {
@@ -215,14 +225,15 @@ function pad(container, { content = "", onSave = null, onChange = null, label = 
   const dirty = el("span", "dirty-dot");
   dirty.title = "Unsaved changes";
   dirty.hidden = true;
-  const toggle = el("button", "btn small", "Preview");
+  const toggle = el("button", "btn small ghost");
   toggle.type = "button";
   toggle.setAttribute("aria-pressed", "false");
   let saveBtn = null;
   if (showSave && onSave) {
-    saveBtn = el("button", "btn small primary", "Save");
+    saveBtn = el("button", "btn small primary");
     saveBtn.type = "button";
     saveBtn.disabled = true;
+    saveBtn.append(icon("check"), el("span", "", "Save"));
   }
   const text = el("textarea", "pad-text mono");
   text.spellcheck = false;
@@ -241,11 +252,12 @@ function pad(container, { content = "", onSave = null, onChange = null, label = 
     editing = edit;
     text.hidden = !editing;
     preview.hidden = editing;
-    toggle.textContent = editing ? "Preview" : "Edit";
+    toggle.replaceChildren(icon(editing ? "eye" : "edit"), el("span", "", editing ? "Preview" : "Edit"));
     toggle.setAttribute("aria-pressed", String(!editing));
     if (editing) text.focus();
     else preview.replaceChildren(...rich(text.value));
   };
+  toggle.append(icon("eye"), el("span", "", "Preview"));
   const save = async () => {
     if (!onSave || !isDirty()) return;
     const value = text.value;
@@ -276,7 +288,9 @@ function pad(container, { content = "", onSave = null, onChange = null, label = 
       save();
     }
   });
-  bar.append(...(saveBtn ? [dirty, saveBtn] : [dirty]), toggle);
+  const sep = saveBtn ? [el("span", "action-sep")] : [];
+  if (sep[0]) sep[0].setAttribute("aria-hidden", "true");
+  bar.append(...(saveBtn ? [dirty, saveBtn, ...sep] : [dirty]), toggle);
   container.replaceChildren(bar, text, preview);
   _pads.set(container, { text, isDirty });
   return { text, preview, isDirty, setMode };
@@ -348,7 +362,7 @@ function theme() {
   apply();
 }
 
-window.Hearth = { el, shown, badge, safeLink, api, root, ago, time, span, files, rich, pad, padDirty };
+window.Hearth = { el, icon, shown, badge, safeLink, api, root, ago, time, span, files, rich, pad, padDirty };
 
 theme();
 defaultView();

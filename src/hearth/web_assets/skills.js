@@ -1,25 +1,35 @@
 // The Skills view uses directory names as keys and renders skill text as text nodes.
 (() => {
   const roots = { hearth: "Hearth", claude: "Claude", codex: "Codex", agents: "Agents", gemini: "Gemini" };
+  const logos = { hearth: "flame", claude: "claude", codex: "codex", gemini: "antigravity" };
   const providers = ["claude", "codex", "gemini"];
+  const apps = [
+    ["all", "All", null],
+    ["claude", "Claude", "claude"],
+    ["codex", "Codex", "codex"],
+    ["gemini", "Gemini", "antigravity"],
+    ["hearth", "Hearth", "flame"],
+  ];
   const filters = {
-    all: ["All", () => true],
+    all: ["All kinds", () => true],
     hearth: ["Hearth canonical", (skill) => skill.canonical.root === "hearth"],
-    divergent: ["Divergent", (skill) => skill.divergent],
-    local: ["Local dirs", (skill) => skill.instances.some(({ root, kind }) => root !== "hearth" && kind === "dir")],
+    multi: ["Shared across 2+ apps", (skill) => skill.instances.filter((item) => providers.includes(item.root)).length >= 2],
+    divergent: ["Divergent copies", (skill) => skill.divergent],
+    local: ["Local dirs (unlinked)", (skill) => skill.instances.some(({ root, kind }) => root !== "hearth" && kind === "dir")],
   };
 
   function init() {
     const [view, filter, search, list, detail, pad, status] = [
       "view", "filter", "search", "list", "detail", "pad", "status",
     ].map((id) => document.getElementById(`skills-${id}`));
+    const appsBox = document.getElementById("skills-apps");
     if (![view, filter, search, list, detail, pad, status].every(Boolean) || !window.Hearth) return;
 
-    const { el, api, rich } = window.Hearth;
-    const card = el("div");
+    const { el, icon, api, rich } = window.Hearth;
+    const card = el("div", "skills-card");
     detail.prepend(card);
     status.setAttribute("role", "status");
-    let skills = [], selectedName = null, selectedRoot = null, busy = false;
+    let skills = [], selectedName = null, selectedRoot = null, selectedApp = "all", busy = false;
     let editorKey = null, editorRequest = 0;
 
     function say(message, error = false) {
@@ -61,13 +71,38 @@
       return !window.Hearth.padDirty?.() || window.confirm("Discard unsaved changes?");
     }
 
+    function appLogo(root) {
+      const symbol = logos[root];
+      return symbol ? icon(symbol, `logo logo-${symbol}`) : null;
+    }
+
+    function drawApps() {
+      if (!appsBox) return;
+      appsBox.replaceChildren(...apps.map(([key, label, symbol]) => {
+        const chip = el("button", `app-chip${selectedApp === key ? " active" : ""}`);
+        chip.type = "button";
+        chip.setAttribute("aria-pressed", String(selectedApp === key));
+        if (symbol) chip.append(icon(symbol, `logo logo-${symbol}`));
+        chip.append(el("span", "", label));
+        chip.addEventListener("click", () => {
+          selectedApp = key;
+          drawApps();
+          drawList();
+        });
+        return chip;
+      }));
+    }
+
     function drawList() {
       const term = search.value.trim().toLowerCase();
       const [, matches] = filters[filter.value];
-      const rows = skills.filter((skill) => matches(skill) &&
-        (skill.name.toLowerCase().includes(term) || (skill.description || "").toLowerCase().includes(term))
-      ).map((skill) => {
+      const rows = skills.filter((skill) => {
+        const appOk = selectedApp === "all" || skill.instances.some((item) => item.root === selectedApp);
+        return appOk && matches(skill) &&
+          (skill.name.toLowerCase().includes(term) || (skill.description || "").toLowerCase().includes(term));
+      }).map((skill) => {
         const row = el("li", "row");
+        const top = el("div", "skill-row-head");
         const open = button(skill.name, () => {
           if (busy || selectedName === skill.name || !keepChanges()) return;
           selectedName = skill.name;
@@ -78,7 +113,23 @@
           drawDetail();
         }, "btn link");
         open.setAttribute("aria-current", String(selectedName === skill.name));
-        row.append(open);
+        const marks = el("span", "skill-marks");
+        for (const root of ["hearth", ...providers]) {
+          if (skill.instances.some((item) => item.root === root)) {
+            const mark = appLogo(root);
+            if (mark) {
+              mark.title = roots[root];
+              marks.append(mark);
+            }
+          }
+        }
+        if (skill.divergent) {
+          const dot = el("span", "state-dot waiting");
+          dot.title = "Divergent SKILL.md copies";
+          marks.append(dot);
+        }
+        top.append(open, marks);
+        row.append(top);
         if (skill.description) row.append(el("p", "meta", skill.description));
         return row;
       });
@@ -92,18 +143,22 @@
     }
 
     function providerBadges(skill) {
-      const rows = el("div");
+      const rows = el("div", "skill-providers");
       for (const root of providers) {
         const instance = skill.instances.find((item) => item.root === root);
-        const line = el("div", "row-top");
-        const label = instance && root !== "gemini" ? `${roots[root]} · ${instance.hearth_active}` : roots[root];
-        line.append(el("span", `badge ${instance ? "done" : "cancelled"}`, label));
+        const line = el("div", "skill-provider-row");
+        const who = el("span", "skill-provider-name");
+        const mark = appLogo(root);
+        if (mark) who.append(mark);
+        who.append(el("span", "", roots[root]));
+        const stateText = instance ? (root === "gemini" ? "enabled" : instance.hearth_active) : "off";
+        line.append(who, el("span", `badge ${instance ? "done" : "cancelled"}`, stateText));
         if (skill.canonical.root && instance?.kind !== "dir") {
           const verb = instance ? "Disable" : "Enable";
           const toggle = button(verb, (event) => run(async () => {
             await api("skills/toggle", { name: skill.name, target_root: root, enabled: !instance });
             await refresh();
-          }, event.currentTarget), "btn small");
+          }, event.currentTarget), `btn small ${instance ? "ghost" : ""}`);
           toggle.setAttribute("aria-label", `${verb} in ${roots[root]}`);
           line.append(toggle);
         }
@@ -113,10 +168,13 @@
     }
 
     function removeButton(root, name) {
-      const slot = el("div");
-      const open = button("Remove", () => {
+      const slot = el("div", "skill-remove-slot");
+      const open = el("button", "btn small ghost danger");
+      open.type = "button";
+      open.append(icon("trash"), el("span", "", "Remove"));
+      open.addEventListener("click", () => {
         if (!busy) confirm();
-      }, "btn danger");
+      });
       slot.append(open);
 
       function confirm(unlink = false, message = `Remove ${name} from ${roots[root]}?`) {
@@ -166,7 +224,7 @@
       if (skill.divergent) heading.append(el("span", "badge waiting", "Divergent"));
       card.append(heading, providerBadges(skill));
 
-      const actions = el("div", "actions");
+      const actions = el("div", "editor-actions skill-actions");
       if (skill.instances.length > 1) {
         const picker = el("select");
         picker.setAttribute("aria-label", "SKILL.md root");
@@ -184,17 +242,25 @@
         });
         actions.append(picker);
       }
+      const sep = () => {
+        const node = el("span", "action-sep");
+        node.setAttribute("aria-hidden", "true");
+        return node;
+      };
       if (kind === "dir" && ["claude", "codex", "agents"].includes(root) && skill.canonical.root !== "hearth") {
         actions.append(button("Promote to ~/Hearth/skills", (event) => run(async () => {
           await api("skills/promote", { from_root: root, name });
           selectedRoot = "hearth";
           await refresh();
-        }, event.currentTarget), "btn small"));
+        }, event.currentTarget), "btn small primary"), sep());
       }
-      actions.append(button("Open", (event) => run(async () => {
+      const openBtn = el("button", "btn small ghost");
+      openBtn.type = "button";
+      openBtn.append(icon("external"), el("span", "", "Open"));
+      openBtn.addEventListener("click", (event) => run(async () => {
         await api("skills/open", { root, name });
-      }, event.currentTarget), "btn small"));
-      actions.append(removeButton(root, name));
+      }, event.currentTarget));
+      actions.append(openBtn, sep(), removeButton(root, name));
       card.append(actions);
       openEditor(name, instance);
     }
@@ -261,6 +327,7 @@
       pad.append(actions, preview, input);
     }
 
+    drawApps();
     filter.replaceChildren(...Object.entries(filters).map(([value, [label]]) => option(value, label)));
     filter.addEventListener("change", drawList);
     search.addEventListener("input", drawList);

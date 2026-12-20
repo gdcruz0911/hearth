@@ -704,8 +704,8 @@ class DashboardPageTests(unittest.TestCase):
         notes_script = self.call("GET", "/assets/notes.js")
         skills_script = self.call("GET", "/assets/skills.js")
 
-        for element in ("notes-view", "notes-list", "notes-pad", "notes-path", "notes-save", "notes-rename", "notes-open", "notes-delete",
-                        "skills-view", "skills-filter", "skills-search", "skills-list", "skills-detail", "skills-pad", "skills-status",
+        for element in ("notes-view", "notes-list", "notes-pad", "notes-path", "notes-save", "notes-open", "notes-delete",
+                        "skills-view", "skills-apps", "skills-filter", "skills-search", "skills-list", "skills-detail", "skills-pad", "skills-status",
                         "convo-takeaway", "convo-memory", "convo-memory-menu", "convo-memory-query", "convo-memory-results", "convo-memory-chips"):
             self.assertIn(f'id="{element}"', home)
         self.assertIn('src="assets/notes.js"', home)

@@ -15,16 +15,22 @@
   };
   const DRAFT_KEY = "hearth-note-draft";
   const IDS = { view: "notes-view", list: "notes-list", filter: "notes-filter", form: "notes-new-form", newPath: "notes-new-path",
-    pad: "notes-pad", path: "notes-path", dirty: "notes-dirty", save: "notes-save", rename: "notes-rename", open: "notes-open", remove: "notes-delete", status: "notes-status" };
+    pad: "notes-pad", path: "notes-path", dirty: "notes-dirty", save: "notes-save", open: "notes-open", remove: "notes-delete", status: "notes-status" };
 
   const H = () => window.Hearth;
   const el = (...args) => H().el(...args);
+  const icon = (...args) => H().icon(...args);
   const els = {};
   // path: the file the editor holds (null for a draft never saved); saved: its text on disk; draft: unsaved since opening.
   const state = { root: "~/Hearth", folders: [], notes: [], path: null, saved: "", draft: false, open: false };
 
+  function pathChanged() {
+    const typed = (els.path?.value || "").trim();
+    return Boolean(!state.draft && state.path && typed && typed !== state.path);
+  }
+
   function isDirty() {
-    return state.open && (state.draft || els.text.value !== state.saved);
+    return state.open && (state.draft || els.text.value !== state.saved || pathChanged());
   }
 
   // Keeps an unsaved note in this window's storage so quitting never loses it; it is never written to ~/Hearth.
@@ -61,7 +67,6 @@
     const dirty = Boolean(els.text) && isDirty();
     if (els.dirty) els.dirty.hidden = !dirty;
     if (els.save) els.save.disabled = !state.open;
-    if (els.rename) els.rename.disabled = !state.open || state.draft || !state.path;
     if (els.open) els.open.disabled = !state.open || state.draft || !state.path;
     if (els.remove) els.remove.disabled = !state.open || state.draft || !state.path;
   }
@@ -74,7 +79,7 @@
     const editing = name === "edit";
     els.text.hidden = !editing;
     els.preview.hidden = editing;
-    els.toggle.textContent = editing ? "Preview" : "Edit";
+    els.toggle.replaceChildren(icon(editing ? "eye" : "edit"), el("span", "", editing ? "Preview" : "Edit"));
     els.toggle.setAttribute("aria-pressed", String(!editing));
     if (!editing) preview();
     else if (!els.view.hidden) els.text.focus();
@@ -127,7 +132,9 @@
         row.append(open);
         items.append(row);
       }
-      group.append(el("h3", "group", folder ? `${folder}/` : state.root), items);
+      const heading = el("h3", "group");
+      heading.append(icon("folder"), el("span", "", folder ? `${folder}/` : state.root));
+      group.append(heading, items);
       groups.push(group);
     }
     els.list.replaceChildren(...(groups.length ? groups : [el("p", "meta", term ? "No note matches." : "No notes yet.")]));
@@ -149,13 +156,18 @@
 
   function save(event) {
     return attempt(async () => {
-      const path = (els.path?.value || "").trim() || state.path;
-      if (!path) throw new Error("Name the note first, like notes/idea.md.");
-      // Renaming is its own button, so Save always writes where the note already lives.
-      const target = state.draft || !state.path ? path : state.path;
+      const typed = (els.path?.value || "").trim() || state.path;
+      if (!typed) throw new Error("Name the note first, like notes/idea.md.");
+      const content = els.text.value;
+      const moved = !state.draft && state.path && typed !== state.path;
+      let target = typed;
+      if (moved) {
+        const { note } = await H().api(ROUTES.rename, { from: state.path, to: typed });
+        target = note.path;
+        Object.assign(state, { path: note.path, saved: note.content });
+      }
       // A draft may be named after a note that exists, even one the list has not loaded yet, so ask before replacing it.
       if (state.draft && await exists(target) && !window.confirm(`Replace ${target}?`)) return;
-      const content = els.text.value;
       const result = await H().api(ROUTES.save, { path: target, content });
       // Update only the saved baseline so typing that arrived during the save request stays intact and dirty.
       Object.assign(state, { path: result.note.path, saved: content, draft: false, open: true });
@@ -164,20 +176,7 @@
       buttons();
       draw();
       flushDraft();
-      say(result.indexed ? "Saved." : "Saved. Blank notes are left out of search.");
-      await load();
-    }, event.currentTarget);
-  }
-
-  function rename(event) {
-    return attempt(async () => {
-      const to = (els.path?.value || "").trim();
-      if (!state.path || !to || to === state.path) return;
-      const edits = els.text.value;
-      const { note } = await H().api(ROUTES.rename, { from: state.path, to });
-      Object.assign(state, { path: note.path, saved: note.content });
-      els.text.value = edits; // unsaved edits stay in the editor, still unsaved
-      say(`Moved to ${note.path}.`);
+      say(moved ? `Moved to ${result.note.path} and saved.` : result.indexed ? "Saved." : "Saved. Blank notes are left out of search.");
       await load();
     }, event.currentTarget);
   }
@@ -230,7 +229,7 @@
 
   function editor() {
     const bar = el("div", "pad-bar");
-    els.toggle = el("button", "btn small", "Preview");
+    els.toggle = el("button", "btn small ghost");
     els.toggle.type = "button";
     els.toggle.setAttribute("aria-pressed", "false");
     els.toggle.addEventListener("click", () => mode(els.text.hidden ? "edit" : "preview"));
@@ -272,8 +271,11 @@
     editor();
     els.filter?.addEventListener("input", draw);
     els.form?.addEventListener("submit", create);
+    els.path?.addEventListener("input", buttons);
+    els.path?.addEventListener("keydown", (event) => {
+      if (event.key === "Enter") { event.preventDefault(); els.save?.click(); }
+    });
     els.save?.addEventListener("click", save);
-    els.rename?.addEventListener("click", rename);
     els.open?.addEventListener("click", openExternal);
     els.remove?.addEventListener("click", remove);
     document.addEventListener("hearth:view", (event) => { if (event.detail === "notes") load(); });
