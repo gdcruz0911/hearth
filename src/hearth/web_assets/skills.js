@@ -11,11 +11,10 @@
     ["hearth", "Hearth", "flame"],
   ];
   const filters = {
-    all: ["All kinds", () => true],
-    hearth: ["Hearth canonical", (skill) => skill.canonical.root === "hearth"],
-    multi: ["Shared across 2+ apps", (skill) => skill.instances.filter((item) => providers.includes(item.root)).length >= 2],
-    divergent: ["Divergent copies", (skill) => skill.divergent],
-    local: ["Local dirs (unlinked)", (skill) => skill.instances.some(({ root, kind }) => root !== "hearth" && kind === "dir")],
+    all: ["All", () => true],
+    hearth: ["In ~/Hearth", (skill) => skill.canonical.root === "hearth"],
+    divergent: ["Divergent", (skill) => skill.divergent],
+    local: ["Local only", (skill) => skill.instances.some(({ root, kind }) => root !== "hearth" && kind === "dir")],
   };
 
   function init() {
@@ -101,9 +100,11 @@
         return appOk && matches(skill) &&
           (skill.name.toLowerCase().includes(term) || (skill.description || "").toLowerCase().includes(term));
       }).map((skill) => {
-        const row = el("li", "row");
-        const top = el("div", "skill-row-head");
-        const open = button(skill.name, () => {
+        const row = el("li");
+        const item = el("button", `skill-item${selectedName === skill.name ? " current" : ""}`);
+        item.type = "button";
+        if (selectedName === skill.name) item.setAttribute("aria-current", "true");
+        item.addEventListener("click", () => {
           if (busy || selectedName === skill.name || !keepChanges()) return;
           selectedName = skill.name;
           selectedRoot = null;
@@ -111,11 +112,12 @@
           drawList();
           list.querySelector('[aria-current="true"]')?.focus();
           drawDetail();
-        }, "btn link");
-        open.setAttribute("aria-current", String(selectedName === skill.name));
+        });
+        const top = el("span", "skill-row-head");
+        const name = el("span", "skill-name", skill.name);
         const marks = el("span", "skill-marks");
         for (const root of ["hearth", ...providers]) {
-          if (skill.instances.some((item) => item.root === root)) {
+          if (skill.instances.some((entry) => entry.root === root)) {
             const mark = appLogo(root);
             if (mark) {
               mark.title = roots[root];
@@ -128,9 +130,10 @@
           dot.title = "Divergent SKILL.md copies";
           marks.append(dot);
         }
-        top.append(open, marks);
-        row.append(top);
-        if (skill.description) row.append(el("p", "meta", skill.description));
+        top.append(name, marks);
+        item.append(top);
+        if (skill.description) item.append(el("span", "meta", skill.description));
+        row.append(item);
         return row;
       });
       list.replaceChildren(...(rows.length ? rows : [el("li", "empty", "No skills match.")]));
@@ -142,29 +145,35 @@
       drawDetail();
     }
 
-    function providerBadges(skill) {
-      const rows = el("div", "skill-providers");
+    function providerIcons(skill) {
+      const group = el("div", "skill-app-pills");
       for (const root of providers) {
         const instance = skill.instances.find((item) => item.root === root);
-        const line = el("div", "skill-provider-row");
-        const who = el("span", "skill-provider-name");
-        const mark = appLogo(root);
-        if (mark) who.append(mark);
-        who.append(el("span", "", roots[root]));
-        const stateText = instance ? (root === "gemini" ? "enabled" : instance.hearth_active) : "off";
-        line.append(who, el("span", `badge ${instance ? "done" : "cancelled"}`, stateText));
-        if (skill.canonical.root && instance?.kind !== "dir") {
-          const verb = instance ? "Disable" : "Enable";
-          const toggle = button(verb, (event) => run(async () => {
+        const toggleable = Boolean(skill.canonical.root) && instance?.kind !== "dir";
+        if (!instance && !toggleable) continue;
+        const note = instance ? (root === "codex" ? "standalone CLI" : instance.hearth_active) : "off";
+        if (toggleable) {
+          const pill = el("button", `skill-pill${instance ? " on" : ""}`);
+          pill.type = "button";
+          pill.setAttribute("aria-pressed", String(Boolean(instance)));
+          pill.setAttribute("aria-label", `${instance ? "Disable" : "Enable"} in ${roots[root]}`);
+          pill.title = `${roots[root]} (${note}) — click to ${instance ? "disable" : "enable"}`;
+          const mark = appLogo(root);
+          if (mark) pill.append(mark);
+          pill.addEventListener("click", (event) => run(async () => {
             await api("skills/toggle", { name: skill.name, target_root: root, enabled: !instance });
             await refresh();
-          }, event.currentTarget), `btn small ${instance ? "ghost" : ""}`);
-          toggle.setAttribute("aria-label", `${verb} in ${roots[root]}`);
-          line.append(toggle);
+          }, event.currentTarget));
+          group.append(pill);
+        } else {
+          const badge = el("span", "skill-pill on static");
+          badge.title = `${roots[root]} (${note} · local folder)`;
+          const mark = appLogo(root);
+          if (mark) badge.append(mark);
+          group.append(badge);
         }
-        rows.append(line);
       }
-      return rows;
+      return group;
     }
 
     function removeButton(root, name) {
@@ -219,10 +228,10 @@
       const { name } = skill;
       selectedRoot = root;
 
-      const heading = el("div", "row-top");
-      heading.append(el("h3", "group", name));
+      const heading = el("div", "skill-head-left");
+      heading.append(el("h3", "group", name), providerIcons(skill));
       if (skill.divergent) heading.append(el("span", "badge waiting", "Divergent"));
-      card.append(heading, providerBadges(skill));
+      card.append(heading);
 
       const actions = el("div", "editor-actions skill-actions");
       if (skill.instances.length > 1) {
