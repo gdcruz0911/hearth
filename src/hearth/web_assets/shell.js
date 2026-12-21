@@ -184,7 +184,7 @@
   }
 
   function inspector(open) {
-    // Beside Conversations and the Inbox only; Knowledge has panes of its own.
+    // Beside Conversations and the Inbox only; Notes and Skills have panes of their own.
     const allowed = state.view === "sessions" || state.view === "attention";
     // Changes and Details describe one conversation, and the Inbox has none selected, so it shows Activity only.
     const inbox = state.view === "attention";

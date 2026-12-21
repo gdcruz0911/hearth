@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import functools
 import sqlite3
 import tempfile
+import threading
 from pathlib import Path
 
 from .chunking import CHUNKING_VERSION
@@ -69,12 +71,23 @@ def _schema(connection: sqlite3.Connection) -> set[tuple[str, str]]:
     return {(name, "") for name in names} | columns
 
 
+def _locked(method):
+    """Runs one store call under the store's lock, since the web server's threads share one connection."""
+    @functools.wraps(method)
+    def call(self, *args, **kwargs):
+        with self._lock:
+            return method(self, *args, **kwargs)
+    return call
+
+
 class SQLiteStore:
     """Authoritative local metadata store. Retrieval indexes are derived data."""
 
     def __init__(self, database_path: Path):
         database_path.parent.mkdir(parents=True, exist_ok=True)
+        self._lock = threading.RLock()
         self._connection = sqlite3.connect(database_path, check_same_thread=False)
+        self._connection.execute("PRAGMA busy_timeout = 5000")  # wait out another process's write instead of failing
         self._connection.row_factory = sqlite3.Row
         self._connection.execute("PRAGMA foreign_keys = ON")
         version = self._connection.execute("PRAGMA user_version").fetchone()[0]
@@ -83,9 +96,11 @@ class SQLiteStore:
             raise NewerDatabaseError(_newer(database_path, version))
         self._create_schema()
 
+    @_locked
     def close(self) -> None:
         self._connection.close()
 
+    @_locked
     def replace_document(
         self,
         path: Path,
@@ -117,17 +132,20 @@ class SQLiteStore:
                 )
         return int(document_id)
 
+    @_locked
     def remove_document(self, path: Path) -> bool:
         with self._connection:
             result = self._connection.execute("DELETE FROM documents WHERE canonical_path = ?", (str(path),))
         return result.rowcount == 1
 
+    @_locked
     def remove_document_by_id(self, document_id: int) -> bool:
         """Remove one local collection record without touching its source file."""
         with self._connection:
             result = self._connection.execute("DELETE FROM documents WHERE id = ?", (document_id,))
         return result.rowcount == 1
 
+    @_locked
     def list_documents(self) -> list[ImportedDocument]:
         rows = self._connection.execute(
             """SELECT documents.id, documents.display_name, COUNT(DISTINCT pages.id) AS page_count,
@@ -148,6 +166,7 @@ class SQLiteStore:
             for row in rows
         ]
 
+    @_locked
     def collection_health(self, source_attention: tuple[SourceAttention, ...]) -> CollectionHealth:
         row = self._connection.execute(
             """SELECT COUNT(DISTINCT documents.id) AS document_count,
@@ -168,6 +187,7 @@ class SQLiteStore:
             source_attention=source_attention,
         )
 
+    @_locked
     def stale_chunking_document_ids(self) -> set[int]:
         """Documents whose stored chunks predate the current chunker (ADR-0018)."""
         rows = self._connection.execute(
@@ -176,6 +196,7 @@ class SQLiteStore:
         ).fetchall()
         return {row["id"] for row in rows}
 
+    @_locked
     def source_records(self) -> list[tuple[int, str, Path, str | None, int | None, int | None]]:
         rows = self._connection.execute(
             """SELECT id, display_name, canonical_path, source_fingerprint, source_size, source_mtime_ns
@@ -193,12 +214,14 @@ class SQLiteStore:
             for row in rows
         ]
 
+    @_locked
     def source_path(self, document_id: int) -> Path | None:
         row = self._connection.execute(
             "SELECT canonical_path FROM documents WHERE id = ?", (document_id,)
         ).fetchone()
         return Path(row["canonical_path"]) if row is not None else None
 
+    @_locked
     def inspect_document(self, document_id: int) -> DocumentInspection | None:
         document_row = self._connection.execute(
             """SELECT documents.id, documents.display_name, COUNT(DISTINCT pages.id) AS page_count,
@@ -258,6 +281,7 @@ class SQLiteStore:
             pages=tuple(pages),
         )
 
+    @_locked
     def list_chunks(self, chunk_ids: list[int] | None = None) -> list[Chunk]:
         if chunk_ids == []:
             return []
@@ -283,6 +307,7 @@ class SQLiteStore:
             for row in rows
         ]
 
+    @_locked
     def keyword_search(self, terms: set[str], limit: int = 20, document_ids: set[int] | None = None) -> list[int]:
         """Chunk IDs ranked by BM25 over any of the terms, best first, optionally only from the given documents."""
         if not terms or limit < 1 or document_ids == set():

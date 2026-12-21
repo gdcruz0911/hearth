@@ -17,7 +17,7 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 
 from .domain import (
     CollectionHealth,
@@ -31,6 +31,7 @@ from .service import HearthService
 
 _ASSET_DIRECTORY = Path(__file__).with_name("web_assets")
 _MAX_REQUEST_BODY_BYTES = 64 * 1024
+_MAX_EDITOR_BODY_BYTES = 2 * 1024 * 1024  # Covers large Markdown notes and SKILL.md saves.
 _MAX_ATTACHMENT_BODY_BYTES = 36 * 1024 * 1024  # Covers 25 MiB base64 attachments + JSON envelope on send/queue only.
 _PREVIEW_LIFETIME_SECONDS = 5 * 60
 _CONNECTION_TIMEOUT_SECONDS = 5
@@ -86,12 +87,20 @@ class HearthWebApplication:
         workbench_transcript: Callable[[str, str, int], Mapping[str, Any] | None] | None = None,
         workbench_sessions: Any = None,
         workbench_projects: Any = None,
+        workbench_notes: Any = None,
+        notes_root: Path | None = None,
+        workbench_skills: Any = None,
+        skills_roots: dict[str, Path] | None = None,
     ):
         self._service = service
         # Passed in by the CLI composition root so this module never imports the workbench.
         self._workbench_transcript = workbench_transcript
         self._workbench_sessions = workbench_sessions
         self._workbench_projects = workbench_projects
+        self._workbench_notes = workbench_notes
+        self._notes_root = notes_root
+        self._workbench_skills = workbench_skills
+        self._skills_roots = skills_roots
         self._launch_token = capability_token
         self._session_lock = threading.Lock()
         self._session: tuple[str, str, str] | None = None  # Cookie name, cookie value, header token.
@@ -105,7 +114,8 @@ class HearthWebApplication:
 
     def respond(self, method: str, raw_path: str, body: bytes, headers: Mapping[str, str] | None = None) -> _WebResponse:
         headers = headers or {}
-        path = urlsplit(raw_path).path
+        parsed = urlsplit(raw_path)
+        path = parsed.path
         if self._desktop and path == "/desktop/challenge":
             return self._challenge(raw_path)
         if self._desktop and path.startswith("/launch/"):
@@ -126,6 +136,10 @@ class HearthWebApplication:
                 return self._conversation(method, relative_path, body)
             if relative_path == "api/projects" or relative_path.startswith("api/projects/"):
                 return self._projects(method, relative_path, body)
+            if relative_path == "api/notes" or relative_path.startswith("api/notes/"):
+                return self._notes(method, relative_path, parsed.query, body)
+            if relative_path == "api/skills" or relative_path.startswith("api/skills/"):
+                return self._skills(method, relative_path, parsed.query, body)
             if method == "GET":
                 return self._get(relative_path)
             if method == "POST":
@@ -190,8 +204,10 @@ class HearthWebApplication:
             return self._asset("sessions.js", "application/javascript; charset=utf-8")
         if relative_path == "assets/shell.js":
             return self._asset("shell.js", "application/javascript; charset=utf-8")
-        if relative_path == "assets/knowledge.js":
-            return self._asset("knowledge.js", "application/javascript; charset=utf-8")
+        if relative_path == "assets/notes.js":
+            return self._asset("notes.js", "application/javascript; charset=utf-8")
+        if relative_path == "assets/skills.js":
+            return self._asset("skills.js", "application/javascript; charset=utf-8")
         if relative_path == "api/health":
             return self._json_response(_health_payload(self._service.collection_health()))
         if relative_path == "api/documents":
@@ -255,10 +271,13 @@ class HearthWebApplication:
             if method == "POST" and len(parts) == 2 and parts[1] == "send":
                 at = payload.get("draft_at")
                 return self._json_response({"session": sessions.send(parts[0], text("message"), text("send"), at if isinstance(at, int) else None,
-                                                                     text("model"), text("effort"), attachments=payload.get("attachments"))})
+                                                                     text("model"), text("effort"), attachments=payload.get("attachments"),
+                                                                     memory=payload.get("memory"))})
             if method == "POST" and len(parts) == 2 and parts[1] == "queue":
                 return self._json_response({"session": sessions.queue(parts[0], text("message"), text("send"), text("model"), text("effort"),
-                                                                      attachments=payload.get("attachments"))})
+                                                                      attachments=payload.get("attachments"), memory=payload.get("memory"))})
+            if method == "POST" and len(parts) == 2 and parts[1] == "takeaway":
+                return self._json_response({"draft": sessions.takeaway(parts[0])})
             if method == "POST" and len(parts) == 2 and parts[1] == "archive":
                 return self._json_response({"session": sessions.archive(parts[0], force=payload.get("force") is True)})
             if method == "POST" and len(parts) == 2 and parts[1] == "unqueue":
@@ -299,6 +318,65 @@ class HearthWebApplication:
                 return self._json_response({"projects": projects.delete_project(parts[0])})
         except projects.ProjectError as exc:
             return self._json_error(HTTPStatus.BAD_REQUEST, str(exc))
+        return self._not_found()
+
+    def _notes(self, method: str, relative_path: str, query_string: str, body: bytes) -> _WebResponse:
+        notes = self._workbench_notes
+        if notes is None:
+            return self._json_error(HTTPStatus.NOT_FOUND, "The workbench is not connected to this interface.")
+        parts = relative_path.split("/")[2:]
+        payload = _json_body(body) if method == "POST" else {}
+        query = parse_qs(query_string)
+        try:
+            if method == "GET" and not parts:
+                return self._json_response(notes.list_notes(self._service, self._notes_root))
+            if method == "GET" and parts == ["read"]:
+                return self._json_response(notes.read_note(self._notes_root, query.get("path", [""])[0]))
+            if method == "POST" and parts == ["save"]:
+                return self._json_response(notes.save_note(self._service, self._notes_root, payload.get("path"), payload.get("content"),
+                                                           expected_sha256=payload.get("expected_sha256")))
+            if method == "POST" and parts == ["rename"]:
+                return self._json_response(notes.rename_note(self._service, self._notes_root, payload.get("from"), payload.get("to")))
+            if method == "POST" and parts == ["delete"]:
+                return self._json_response(notes.delete_note(self._service, self._notes_root, payload.get("path")))
+            if method == "POST" and parts == ["open"]:
+                return self._json_response(notes.open_note(self._notes_root, payload.get("path")))
+            if method == "POST" and parts == ["search"]:
+                limit = payload.get("limit", 8)
+                if isinstance(limit, bool) or not isinstance(limit, int):
+                    raise WebRequestError("Search limit must be a whole number.")
+                return self._json_response(notes.search_notes(self._service, self._notes_root, payload.get("query"), limit))
+        except notes.NotesError as exc:
+            return self._json_error(HTTPStatus(exc.status), str(exc))
+        return self._not_found()
+
+    def _skills(self, method: str, relative_path: str, query_string: str, body: bytes) -> _WebResponse:
+        skills = self._workbench_skills
+        if skills is None:
+            return self._json_error(HTTPStatus.NOT_FOUND, "The workbench is not connected to this interface.")
+        parts = relative_path.split("/")[2:]
+        payload = _json_body(body) if method == "POST" else {}
+        query = parse_qs(query_string)
+        try:
+            if method == "GET" and not parts:
+                return self._json_response(skills.list_skills(roots=self._skills_roots))
+            if method == "GET" and parts == ["read"]:
+                return self._json_response(skills.read_skill(query.get("root", [""])[0], query.get("name", [""])[0], roots=self._skills_roots))
+            if method == "GET" and len(parts) == 2:
+                return self._json_response(skills.read_skill(unquote(parts[0]), unquote(parts[1]), roots=self._skills_roots))
+            if method == "POST" and parts == ["save"]:
+                return self._json_response(skills.save_skill(payload.get("root"), payload.get("name"), payload.get("content"),
+                                                             roots=self._skills_roots, expected_sha256=payload.get("expected_sha256")))
+            if method == "POST" and parts == ["toggle"]:
+                return self._json_response(skills.toggle_skill(payload.get("name"), payload.get("target_root"), payload.get("enabled"), roots=self._skills_roots))
+            if method == "POST" and parts == ["promote"]:
+                return self._json_response(skills.promote_skill(payload.get("from_root"), payload.get("name"), roots=self._skills_roots))
+            if method == "POST" and parts == ["delete"]:
+                return self._json_response(skills.delete_skill(payload.get("root"), payload.get("name"), payload.get("unlink_dependents", False), roots=self._skills_roots))
+            if method == "POST" and parts == ["open"]:
+                return self._json_response(skills.open_skill(payload.get("root"), payload.get("name"), roots=self._skills_roots))
+        except skills.SkillsError as exc:
+            return self._json_error(HTTPStatus(exc.status), str(exc))
         return self._not_found()
 
     def _preview(self, document_id: int, action: str) -> _WebResponse:
@@ -532,7 +610,12 @@ def _handler_type(application: HearthWebApplication) -> type[BaseHTTPRequestHand
             except ValueError:
                 raise WebRequestError("The local request length is invalid.") from None
             route = urlsplit(self.path).path.rstrip("/")
-            limit = _MAX_ATTACHMENT_BODY_BYTES if re.fullmatch(r"/api/sessions/[^/]+/(?:send|queue)", route) else _MAX_REQUEST_BODY_BYTES
+            if re.fullmatch(r"/api/sessions/[^/]+/(?:send|queue)", route):
+                limit = _MAX_ATTACHMENT_BODY_BYTES
+            elif route in ("/api/notes/save", "/api/skills/save"):
+                limit = _MAX_EDITOR_BODY_BYTES
+            else:
+                limit = _MAX_REQUEST_BODY_BYTES
             if length < 0 or length > limit:
                 raise WebRequestError("The local request is too large.")
             return self.rfile.read(length)

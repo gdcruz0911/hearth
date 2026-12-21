@@ -7,9 +7,11 @@
   const METERED = ["claude", "codex"];  // The agents whose usage limits Hearth can read; agy reports none.
   const ATTACHMENT_COUNT = 10;
   const ATTACHMENT_BYTES = 25 * 1024 * 1024;
+  const MEMORY_COUNT = 8;
   const state = { visible: false, selected: null, options: null, sessions: [], detail: null, turns: new Map(), sending: null, timer: 0, said: "",
                   drafts: new Map(), saving: new Set(), seq: 0, places: new Map(), place: null, changesKey: "", fresh: null, askKey: "",
-                  choice: { model: "", effort: "medium" }, attachments: [], archiving: null, archiveConfirm: null };
+                  choice: { model: "", effort: "medium" }, attachments: [], memory: [], memoryHits: [], memoryTimer: 0,
+                  archiving: null, archiveConfirm: null, takeawayBusy: false };
 
   function say(text) {
     // One polite live region for the conversation's state, announced only when it changes.
@@ -469,9 +471,14 @@
     state.archiveConfirm = null;
     $("convo-archive-confirm").hidden = true;
     $("convo-archive").hidden = !id;
+    if ($("convo-takeaway")) $("convo-takeaway").hidden = true;
+    clearTimeout(state.memoryTimer);
+    closeMemoryMenu();
     if (!keepAttachments) {
       state.attachments = [];
       renderAttachments();
+      state.memory = [];
+      renderMemoryChips();
     }
     $("convo-changes-count").textContent = "";
     $("convo-changes-card").hidden = true;
@@ -528,7 +535,9 @@
     // Text in a new conversation has no folder to be saved in before its first message, so it always counts as unsaved.
     for (const id of state.drafts.keys()) saveDraft(id);
     await Promise.allSettled([...state.saving]);
-    return [...state.drafts.values()].every((draft) => draft.at <= draft.saved) && !state.fresh?.text.trim();
+    window.HearthNotes?.flushDraft?.();
+    const cleanEditors = !window.HearthNotes?.isDirty?.() && !window.Hearth.padDirty?.();
+    return [...state.drafts.values()].every((draft) => draft.at <= draft.saved) && !state.fresh?.text.trim() && cleanEditors;
   }
   window.Hearth.flushDrafts = flushDrafts;
 
@@ -644,11 +653,18 @@
     const mine = el("div", "message mine");
     const myBody = el("div");
     myBody.append(el("div", "message-head", "You"), el("p", "said-text", turn.message));
-    if ((turn.attachments || []).length) {
+    if ((turn.attachments || []).length || (turn.memory || []).length) {
       const strip = el("div", "turn-attachments");
-      for (const item of turn.attachments) {
+      for (const item of turn.attachments || []) {
         const chip = el("span", "attachment-chip");
         chip.append(el("span", "", item.name || "file"));
+        strip.append(chip);
+      }
+      for (const item of turn.memory || []) {
+        const chip = el("span", "attachment-chip memory-chip");
+        const location = shown(item.location) || "note";
+        chip.title = item.section ? `${location} · ${shown(item.section)}` : location;
+        chip.append(el("span", "", location));
         strip.append(chip);
       }
       myBody.append(strip);
@@ -1062,6 +1078,12 @@
     $("convo-archive").hidden = !state.detail || freshShown();
     $("convo-archive").disabled = Boolean(turn) || Boolean(state.archiving);
     $("convo-archive-confirm").hidden = state.archiveConfirm !== state.selected;
+    const takeaway = $("convo-takeaway");
+    if (takeaway) {
+      takeaway.hidden = !state.detail || freshShown() || !(state.detail.turns && state.detail.turns.length);
+      takeaway.disabled = Boolean(turn) || Boolean(state.takeawayBusy);
+      takeaway.textContent = state.takeawayBusy ? "Drafting…" : "Save takeaway";
+    }
     $("convo-publish").disabled = Boolean(turn) || Boolean(state.publishing);
     $("convo-publish").textContent = state.publishing ? "Pushing…" : state.detail?.pr ? "Commit and push" : "Commit and open PR";
     $("convo-message").placeholder = provider() ? `Message ${agent(provider())}` : "";
@@ -1111,6 +1133,18 @@
         const box = $("convo-message");
         box.value = [queued.message, box.value.trim()].filter(Boolean).join("\n\n");
         typed(from, box.value);
+        if (Array.isArray(queued.memory) && queued.memory.length) {
+          const merged = [];
+          const seen = new Set();
+          for (const item of [...queued.memory, ...state.memory]) {
+            const key = `${item.location}:${item.chunk_id ?? ""}`;
+            if (seen.has(key) || merged.length >= MEMORY_COUNT) continue;
+            seen.add(key);
+            merged.push(memoryItem(item));
+          }
+          state.memory = merged;
+          renderMemoryChips();
+        }
         box.focus();
       }
       if (state.selected === from) $("convo-send-error").hidden = true;
@@ -1137,8 +1171,9 @@
     // The same ID goes with every retry of this message, so Hearth starts it once however often it arrives.
     const effort = levelsFor(state.detail.provider, state.choice.model).length ? state.choice.effort : "";
     const attachments = state.attachments.map(({ name, data_base64 }) => ({ name, data_base64 }));
+    const memory = state.memory.map(memoryItem);
     state.sending = state.sending || { id: requestId(), message, at: (state.drafts.get(state.selected) || {}).at || 0,
-                                       model: state.choice.model, effort, queue: Boolean(running()), attachments };
+                                       model: state.choice.model, effort, queue: Boolean(running()), attachments, memory };
     composer();
     say(`${state.sending.queue ? "Queueing for" : "Sending to"} ${agent(state.detail.provider)}.`);
     const error = $("convo-send-error");
@@ -1146,7 +1181,10 @@
     const sent = state.sending;
     try {
       let session;
-      const attachedPayload = sent.attachments?.length ? { attachments: sent.attachments } : {};
+      const attachedPayload = {
+        ...(sent.attachments?.length ? { attachments: sent.attachments } : {}),
+        ...(sent.memory?.length ? { memory: sent.memory } : {}),
+      };
       if (sent.queue) {
         try {
           ({ session } = await api(`sessions/${encodeURIComponent(from)}/queue`,
@@ -1162,9 +1200,16 @@
       }
       if (state.sending === sent) state.sending = null;
       if (state.selected === from) state.choiceFor = null; // Shows what Hearth saved, such as the default for an emptied model.
-      if (!sent.held && (sent.queue || session.status !== "failed") && sent.attachments?.length && state.selected === from) {
-        state.attachments = [];
-        renderAttachments();
+      if (!sent.held && (sent.queue || session.status !== "failed") && state.selected === from) {
+        if (sent.attachments?.length) {
+          state.attachments = [];
+          renderAttachments();
+        }
+        if (sent.memory?.length) {
+          const sentKeys = new Set(sent.memory.map((item) => `${item.location}:${item.chunk_id ?? ""}`));
+          state.memory = state.memory.filter((item) => !sentKeys.has(`${item.location}:${item.chunk_id ?? ""}`));
+          renderMemoryChips();
+        }
       }
       // A turn that could not start keeps the text, and so does text typed after pressing Send, which is newer.
       // Only the sent conversation's own draft is cleared; the box on screen changes only if it still shows that draft.
@@ -1284,6 +1329,124 @@
       renderAttachments();
     } catch (failure) {
       Object.assign(error, { hidden: false, textContent: failure.message });
+    }
+  }
+
+  let memorySeq = 0;
+
+  function memoryItem(item) {
+    return {
+      location: item.location,
+      excerpt: item.excerpt,
+      ...(item.section ? { section: item.section } : {}),
+      ...(item.chunk_id != null ? { chunk_id: item.chunk_id } : {}),
+    };
+  }
+
+  function closeMemoryMenu() {
+    const menu = $("convo-memory-menu");
+    try { menu?.hidePopover?.(); } catch { /* Already closed or unsupported. */ }
+  }
+
+  function renderMemoryChips() {
+    const list = $("convo-memory-chips");
+    if (!list) return;
+    list.hidden = !state.memory.length;
+    list.replaceChildren(...state.memory.map((item, index) => {
+      const li = el("li", "attachment-chip memory-chip");
+      const location = shown(item.location);
+      li.title = item.section ? `${location} · ${shown(item.section)}` : location;
+      const remove = el("button", "", "×");
+      remove.type = "button";
+      remove.setAttribute("aria-label", `Remove ${location}`);
+      remove.addEventListener("click", () => { state.memory.splice(index, 1); renderMemoryChips(); });
+      li.append(el("span", "", location), remove);
+      return li;
+    }));
+  }
+
+  function pickMemoryHit(hit) {
+    const key = `${shown(hit.location)}:${hit.chunk_id ?? ""}`;
+    if (state.memory.some((item) => `${shown(item.location)}:${item.chunk_id ?? ""}` === key)) {
+      closeMemoryMenu();
+      $("convo-message").focus();
+      return;
+    }
+    const error = $("convo-send-error");
+    if (state.memory.length >= MEMORY_COUNT) {
+      Object.assign(error, { hidden: false, textContent: `Attach up to ${MEMORY_COUNT} notes per message.` });
+      closeMemoryMenu();
+      $("convo-message").focus();
+      return;
+    }
+    state.memory.push(memoryItem(hit));
+    if (!state.fresh?.problem) error.hidden = true;
+    renderMemoryChips();
+    closeMemoryMenu();
+    $("convo-message").focus();
+  }
+
+  async function searchMemory(query) {
+    const results = $("convo-memory-results");
+    if (!results) return;
+    const term = String(query || "").trim();
+    if (!term) {
+      memorySeq += 1;
+      state.memoryHits = [];
+      results.replaceChildren(el("li", "empty", "Type to search ~/Hearth notes."));
+      return;
+    }
+    const seq = ++memorySeq;
+    if (!results.querySelector(".memory-hit")) results.replaceChildren(el("li", "empty", "Searching…"));
+    try {
+      const data = await api("notes/search", { query: term, limit: 8 });
+      if (seq !== memorySeq) return;
+      const hits = Array.isArray(data?.hits) ? data.hits : [];
+      state.memoryHits = hits;
+      if (!hits.length) {
+        results.replaceChildren(el("li", "empty", "No matching notes."));
+        return;
+      }
+      results.replaceChildren(...hits.map((hit) => {
+        const li = el("li");
+        const button = el("button", "memory-hit");
+        button.type = "button";
+        const location = shown(hit?.location);
+        const heading = hit?.section ? `${location} · ${shown(hit.section)}` : location;
+        button.append(el("span", "memory-hit-head", heading));
+        const excerpt = shown(hit?.excerpt).replace(/\s+/g, " ").trim();
+        if (excerpt) {
+          const snippet = excerpt.length > 140 ? `${excerpt.slice(0, 139)}…` : excerpt;
+          button.append(el("small", "memory-hit-excerpt", snippet));
+        }
+        button.addEventListener("click", () => pickMemoryHit(hit));
+        li.append(button);
+        return li;
+      }));
+    } catch (failure) {
+      if (seq !== memorySeq) return;
+      state.memoryHits = [];
+      results.replaceChildren(el("li", "empty", failure.message || "Hearth could not search notes."));
+    }
+  }
+
+  async function saveTakeaway() {
+    const from = state.selected;
+    if (!from || state.takeawayBusy) return;
+    state.takeawayBusy = true;
+    composer();
+    try {
+      const { draft } = await api(`sessions/${encodeURIComponent(from)}/takeaway`, {});
+      if (state.selected === from) $("convo-send-error").hidden = true;
+      document.dispatchEvent(new CustomEvent("hearth:note-draft", { detail: draft }));
+      if (state.selected === from) window.location.hash = "#/notes";
+    } catch (failure) {
+      if (state.selected !== from) return;
+      $("convo-send-error").hidden = false;
+      $("convo-send-error").textContent = failure.message;
+    } finally {
+      state.takeawayBusy = false;
+      composer();
     }
   }
 
@@ -1429,6 +1592,37 @@
   $("convo-archive").addEventListener("click", () => archive(false));
   $("convo-archive-force").addEventListener("click", () => archive(true));
   $("convo-archive-cancel").addEventListener("click", () => { state.archiveConfirm = null; $("convo-archive-confirm").hidden = true; });
+  $("convo-takeaway")?.addEventListener("click", saveTakeaway);
+  const memoryMenu = $("convo-memory-menu");
+  const memoryQuery = $("convo-memory-query");
+  if (memoryMenu) {
+    const closeMemory = (event) => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      event.stopPropagation();
+      closeMemoryMenu();
+      $("convo-memory")?.focus();
+    };
+    memoryMenu.addEventListener("keydown", closeMemory);
+    memoryQuery?.addEventListener("keydown", closeMemory);
+    memoryMenu.addEventListener("toggle", (event) => {
+      const open = event.newState === "open";
+      $("convo-memory")?.setAttribute("aria-expanded", String(open));
+      if (!open) {
+        clearTimeout(state.memoryTimer);
+        return;
+      }
+      if (memoryQuery) {
+        memoryQuery.focus();
+        searchMemory(memoryQuery.value);
+      }
+    });
+    memoryQuery?.addEventListener("input", () => {
+      clearTimeout(state.memoryTimer);
+      const value = memoryQuery.value;
+      state.memoryTimer = setTimeout(() => searchMemory(value), 180);
+    });
+  }
   $("convo-attach").addEventListener("click", () => $("convo-file").click());
   $("convo-file").addEventListener("change", (event) => { addFiles(event.target.files); event.target.value = ""; });
   $("convo-composer").addEventListener("dragover", (event) => { event.preventDefault(); $("convo-composer").classList.add("dragover"); });

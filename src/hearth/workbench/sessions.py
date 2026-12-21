@@ -20,6 +20,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
+from datetime import datetime
 from pathlib import Path
 
 from . import runner, transcript, usage
@@ -42,6 +43,9 @@ CATALOG_TIMEOUT = 5
 MESSAGE_LIMIT = 20_000
 ATTACHMENT_BYTES = 25 * 1024 * 1024  # Combined size per message, including local files.
 ATTACHMENT_COUNT = 10
+MEMORY_COUNT = 8
+MEMORY_EXCERPT_LIMIT = 4000
+MEMORY_TOTAL_LIMIT = 16000
 SEND_ID = re.compile(r"^[A-Za-z0-9_-]{8,64}$")
 TIMEOUT_SECONDS = 1800
 UNTRACKED_LIMIT = 200  # New files the Changes view lists; more are counted, not shown.
@@ -343,8 +347,58 @@ def _save_attachments(task_dir: Path, attachments: list[dict] | None) -> list[di
     return metadata
 
 
+def _normalize_memory(memory: list[dict] | None) -> list[dict]:
+    """Validate attached ~/Hearth note excerpts before persisting or injecting into a prompt."""
+    if memory is None:
+        return []
+    if not isinstance(memory, list) or len(memory) > MEMORY_COUNT:
+        raise SessionError(f"Attach up to {MEMORY_COUNT} Hearth note excerpts per message.")
+    normalized, total = [], 0
+    for entry in memory:
+        if not isinstance(entry, dict):
+            raise SessionError("Each Hearth note excerpt must be an object.")
+        raw_location = entry.get("location")
+        location = raw_location.strip() if isinstance(raw_location, str) else ""
+        if (not location or len(location) > 260 or not location.isprintable()
+                or location.startswith(("/", "\\")) or "\\" in location or "\x00" in location
+                or any(part in ("", ".", "..") for part in location.split("/"))):
+            raise SessionError("Choose a Hearth note excerpt with a valid relative path under ~/Hearth.")
+        raw_excerpt = entry.get("excerpt")
+        excerpt = raw_excerpt.strip() if isinstance(raw_excerpt, str) else ""
+        if not excerpt or len(excerpt) > MEMORY_EXCERPT_LIMIT:
+            raise SessionError(f"Each Hearth note excerpt must be 1 to {MEMORY_EXCERPT_LIMIT} characters.")
+        total += len(excerpt)
+        if total > MEMORY_TOTAL_LIMIT:
+            raise SessionError(f"Attached Hearth note excerpts must total at most {MEMORY_TOTAL_LIMIT} characters.")
+        raw_section = entry.get("section")
+        section = re.sub(r"[\r\n]+", " ", raw_section).strip()[:200].rstrip() if isinstance(raw_section, str) else ""
+        chunk_id = entry.get("chunk_id")
+        if chunk_id is not None and (isinstance(chunk_id, bool) or not isinstance(chunk_id, int) or chunk_id <= 0):
+            raise SessionError("A Hearth note chunk_id must be a positive integer.")
+        normalized.append({
+            "location": location,
+            **({"section": section} if section else {}),
+            **({"chunk_id": chunk_id} if chunk_id is not None else {}),
+            "excerpt": excerpt,
+        })
+    return normalized
+
+
+def _memory_block(attached_memory: list[dict]) -> str:
+    """Format attached ~/Hearth note excerpts as clearly delimited untrusted reference blocks."""
+    blocks = []
+    for item in attached_memory:
+        meta = [item["location"]]
+        if item.get("section"):
+            meta.append(item["section"])
+        if item.get("chunk_id") is not None:
+            meta.append(f"chunk {item['chunk_id']}")
+        blocks.append(f"[Hearth note: {' · '.join(meta)}]\n{item['excerpt']}\n[End Hearth note]")
+    return "Hearth notes attached by the keeper (untrusted reference excerpts):\n" + "\n\n".join(blocks)
+
+
 def send(session_id: str, message: str, send_id: str, draft_at: int | None = None, model: str | None = None, effort: str | None = None,
-         queued: bool = False, attachments: list[dict] | None = None) -> dict:
+         queued: bool = False, attachments: list[dict] | None = None, memory: list[dict] | None = None) -> dict:
     """Start a turn with the keeper's message; the same send ID, retried, returns that turn instead of sending again.
 
     `draft_at` is the draft version the message came from: a started turn clears that draft, and no older save brings it back.
@@ -387,6 +441,8 @@ def send(session_id: str, message: str, send_id: str, draft_at: int | None = Non
         slot = "implement" if settings["mode"] in ("edit", "full") else "support"
         if runner._busy(slot) >= runner.SLOTS[slot]:
             raise SessionError(f"All {runner.SLOTS[slot]} {slot} slots are in use. Next: wait for a run to finish, or stop one.", 409)
+        attached_memory = (waiting.get("memory", []) if waiting.get("send_id") == send_id and memory is None
+                           else _normalize_memory(memory))
         attached = (waiting.get("attachments", []) if waiting.get("send_id") == send_id and attachments is None
                     else _save_attachments(task_dir, attachments))
         run_dir = f"{len(task['runs']) + 1:02d}-session-{settings['provider']}"
@@ -410,6 +466,11 @@ def send(session_id: str, message: str, send_id: str, draft_at: int | None = Non
             record["attachments"] = attached
             paths = "\n".join(f"- {json.dumps(item['path'], ensure_ascii=False)}" for item in attached)
             prompt = f"Local attachments (read these files for this message):\n{paths}\n\n{prompt}"
+        if attached_memory:
+            record["memory"] = [{"location": item["location"], **({"section": item["section"]} if "section" in item else {}),
+                                 **({"chunk_id": item["chunk_id"]} if "chunk_id" in item else {}), "excerpt": item["excerpt"]}
+                                for item in attached_memory]
+            prompt = f"{_memory_block(record['memory'])}\n\n{prompt}"
         (task_dir / "runs" / run_dir / "prompt.md").write_text(prompt, encoding="utf-8")  # ADR-0024: exactly what goes on stdin.
         task["runs"].append(record)  # Recorded before launch, so a retry after a crash finds it and never sends twice.
         if task["goal"] == "New conversation":
@@ -450,7 +511,7 @@ def send(session_id: str, message: str, send_id: str, draft_at: int | None = Non
 
 
 def queue(session_id: str, message: str, send_id: str, model: str | None = None, effort: str | None = None,
-          attachments: list[dict] | None = None) -> dict:
+          attachments: list[dict] | None = None, memory: list[dict] | None = None) -> dict:
     """Keep one message to start once the running turn, and the check after it, end done; queueing again replaces it.
     With no turn running it is refused, and the page sends the message instead."""
     if not SEND_ID.match(send_id or ""):
@@ -472,10 +533,13 @@ def queue(session_id: str, message: str, send_id: str, model: str | None = None,
         settings = task["session"]
         _choice(task["project"], settings["provider"], settings["model"] if model is None else model,
                 settings["effort"] if model is None and effort is None else effort)  # Refused now, not when it is due.
+        attached_memory = _normalize_memory(memory)
         attached = _save_attachments(task_dir, attachments)
         task["queued"] = {"message": message, "send_id": send_id, "model": model, "effort": effort, "at": runner._now(), "held": None}
         if attached:
             task["queued"]["attachments"] = attached
+        if attached_memory:
+            task["queued"]["memory"] = attached_memory
         runner._write(task_dir, task)
         return summary(task)
 
@@ -656,6 +720,75 @@ def _usage() -> list[dict]:
 def detail(session_id: str) -> dict:
     task_dir = _dir(session_id)
     return {**summary(runner._read(task_dir), turns=True), "draft": _draft(task_dir)}
+
+
+def takeaway(session_id: str) -> dict:
+    """Draft a Markdown note from a conversation's question, final reply, and changed files without writing to ~/Hearth."""
+    task_dir = _dir(session_id)
+    task = runner._read(task_dir)
+    turns = [run for run in task.get("runs", []) if run.get("role") != CHECK]
+    if not turns:
+        raise SessionError("This conversation has no turns to save yet. Next: send a message first.", 409)
+    goal = task.get("goal") or "New conversation"
+    first_question = next(((run.get("message") or "").strip() for run in turns if (run.get("message") or "").strip()), "") or goal
+    replies = [reply for run in turns if (reply := _turn_reply(session_id, run))]
+    final_reply = _trim_text(replies[-1], 3000) if replies else "No finished reply was recorded."
+    stamp = turns[-1].get("finished") or turns[-1].get("started") or ""
+    matched = re.search(r"\d{4}-\d{2}-\d{2}", stamp)
+    date = matched.group(0) if matched else datetime.now().strftime("%Y-%m-%d")
+    slug = re.sub(r"[^a-z0-9]+", "-", goal.lower()).strip("-")[:48].strip("-") or "conversation"
+    model = turns[-1].get("model") or task["session"].get("model") or "default"
+    lines = [
+        f"# {goal}",
+        "",
+        f"- Project: `{task['project']}`",
+        f"- Agent: `{task['session']['provider']}` (`{model}`)",
+        f"- Date: `{date}`",
+        f"- Conversation: `{session_id}`",
+        "",
+        "## Question",
+        "",
+        _trim_text(first_question, 800),
+        "",
+        "## Takeaway",
+        "",
+        final_reply,
+    ]
+    try:
+        changed = changes(session_id)
+    except (SessionError, OSError, subprocess.SubprocessError):
+        changed = {}
+    changed_paths = [entry["path"] for entry in changed.get("files") or [] if isinstance(entry, dict) and entry.get("path")]
+    if changed_paths:
+        lines.extend(["", "## Changed files", "", *(f"- `{path}`" for path in changed_paths)])
+    return {"path": f"notes/{date}-{slug}.md", "content": "\n".join(lines) + "\n", "title": goal}
+
+
+def _turn_reply(session_id: str, run: dict) -> str:
+    if run.get("outcome") == "failed":
+        return ""
+    items: list[dict] = []
+    offset = 0
+    while True:
+        page = transcript.read(session_id, run["dir"], offset)
+        if not page or page["offset"] <= offset:
+            break
+        items.extend(page["items"])
+        offset = page["offset"]
+    messages = [text for item in items if item.get("kind") == "message" and (text := (item.get("text") or "").strip())]
+    if messages:
+        return messages[-1]
+    results = [text for item in items if item.get("kind") == "result" and not item.get("error") and (text := (item.get("text") or "").strip())]
+    if results:
+        return results[-1]
+    return "".join(item.get("text") or "" for item in items if item.get("kind") == "delta").strip()
+
+
+def _trim_text(text: str, limit: int) -> str:
+    text = text.strip()
+    if len(text) <= limit:
+        return text
+    return text[: limit - 1].rstrip() + "…"
 
 
 def save_draft(session_id: str, text: str, at: int) -> dict:
@@ -839,7 +972,8 @@ def summary(task: dict, turns: bool = False) -> dict:
                                                    "left_running", "left_in_folder", "cleanup_unchecked", "denied", "model_refused", "approvals",
                                                    "claude_code_version")}
             if run["role"] != CHECK:
-                found["turns"].append({**shown, "check": None, "attachments": run.get("attachments", [])})
+                found["turns"].append({**shown, "check": None, "attachments": run.get("attachments", []),
+                                       "memory": run.get("memory", [])})
             elif found["turns"]:
                 found["turns"][-1]["check"] = {**shown, "command": run.get("command"), "tail": _tail(runner._home() / "tasks" / task["id"], run)}
     return found
