@@ -194,7 +194,7 @@ def list_skills(roots: dict[str, Path] | None = None) -> dict:
 def _detail(root: str, name: str, content: str, target_root: str | None) -> dict:
     return {"skill": {
         "root": root, "name": name, "content": content, "kind": "symlink" if target_root else "dir",
-        "target_root": target_root,
+        "target_root": target_root, "sha256": hashlib.sha256(content.encode("utf-8")).hexdigest(),
     }}
 
 
@@ -210,11 +210,16 @@ def read_skill(root: str, name: str, roots: dict[str, Path] | None = None) -> di
     return _detail(root, name, content, target_root)
 
 
-def save_skill(root: str, name: str, content: str, roots: dict[str, Path] | None = None) -> dict:
+def save_skill(root: str, name: str, content: str, roots: dict[str, Path] | None = None,
+               expected_sha256: str | None = None) -> dict:
     paths = _roots(roots)
     file, target_root = _require_file(_entry(paths, root, name), paths)
     if not isinstance(content, str):
         raise SkillsError("Invalid skill content. Next: enter text for SKILL.md.")
+    if expected_sha256 is not None and not isinstance(expected_sha256, str):
+        raise SkillsError("Invalid expected skill digest. Next: refresh Skills and retry.")
+    if expected_sha256 is not None and hashlib.sha256(file.read_bytes()).hexdigest() != expected_sha256:
+        raise SkillsError("SKILL.md changed on disk since you opened it. Next: refresh Skills before saving.", 409)
     try:
         data = content.encode("utf-8")
     except UnicodeEncodeError:

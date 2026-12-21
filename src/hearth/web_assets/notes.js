@@ -22,7 +22,7 @@
   const icon = (...args) => H().icon(...args);
   const els = {};
   // path: the file the editor holds (null for a draft never saved); saved: its text on disk; draft: unsaved since opening.
-  const state = { root: "~/Hearth", folders: [], notes: [], path: null, saved: "", draft: false, open: false };
+  const state = { root: "~/Hearth", folders: [], notes: [], path: null, saved: "", sha256: null, draft: false, open: false, seq: 0, openReq: 0 };
 
   function pathChanged() {
     const typed = (els.path?.value || "").trim();
@@ -86,8 +86,8 @@
   }
 
   // Puts a note in the editor; a draft is anything not yet on disk as shown.
-  function hold(path, content, draft) {
-    Object.assign(state, { path, saved: draft ? "" : content, draft, open: true });
+  function hold(path, content, draft, sha256 = null) {
+    Object.assign(state, { path, saved: draft ? "" : content, sha256: draft ? null : sha256, draft, open: true, seq: state.seq + 1 });
     els.text.value = content;
     if (els.path) els.path.value = path || "";
     if (!els.preview.hidden) preview();
@@ -96,7 +96,7 @@
   }
 
   function clear() {
-    Object.assign(state, { path: null, saved: "", draft: false, open: false });
+    Object.assign(state, { path: null, saved: "", sha256: null, draft: false, open: false, seq: state.seq + 1 });
     els.text.value = "";
     if (els.path) els.path.value = "";
     preview();
@@ -143,9 +143,11 @@
   function openNote(path) {
     if (path === state.path && !state.draft) return;
     if (!keepChanges()) return;
+    const req = ++state.openReq;
     return attempt(async () => {
       const { note } = await H().api(ROUTES.read(path));
-      hold(note.path, note.content, false);
+      if (req !== state.openReq) return;
+      hold(note.path, note.content, false, note.sha256 || null);
       say("");
     });
   }
@@ -156,27 +158,32 @@
 
   function save(event) {
     return attempt(async () => {
+      const seq = state.seq;
       const typed = (els.path?.value || "").trim() || state.path;
       if (!typed) throw new Error("Name the note first, like notes/idea.md.");
       const content = els.text.value;
       const moved = !state.draft && state.path && typed !== state.path;
       let target = typed;
+      let expected = state.draft ? null : state.sha256;
       if (moved) {
         const { note } = await H().api(ROUTES.rename, { from: state.path, to: typed });
         target = note.path;
-        Object.assign(state, { path: note.path, saved: note.content });
+        expected = note.sha256 || null;
+        if (state.seq === seq) Object.assign(state, { path: note.path, saved: note.content, sha256: expected });
       }
       // A draft may be named after a note that exists, even one the list has not loaded yet, so ask before replacing it.
       if (state.draft && await exists(target) && !window.confirm(`Replace ${target}?`)) return;
-      const result = await H().api(ROUTES.save, { path: target, content });
-      // Update only the saved baseline so typing that arrived during the save request stays intact and dirty.
-      Object.assign(state, { path: result.note.path, saved: content, draft: false, open: true });
-      if (els.path) els.path.value = result.note.path;
-      if (!els.preview.hidden) preview();
-      buttons();
-      draw();
-      flushDraft();
-      say(moved ? `Moved to ${result.note.path} and saved.` : result.indexed ? "Saved." : "Saved. Blank notes are left out of search.");
+      const result = await H().api(ROUTES.save, { path: target, content, ...(expected ? { expected_sha256: expected } : {}) });
+      if (state.seq === seq) {
+        // Update only the saved baseline so typing that arrived during the save request stays intact and dirty.
+        Object.assign(state, { path: result.note.path, saved: content, sha256: result.note.sha256 || null, draft: false, open: true });
+        if (els.path) els.path.value = result.note.path;
+        if (!els.preview.hidden) preview();
+        buttons();
+        draw();
+        flushDraft();
+        say(moved ? `Moved to ${result.note.path} and saved.` : result.indexed ? "Saved." : "Saved. Blank notes are left out of search.");
+      }
       await load();
     }, event.currentTarget);
   }
@@ -240,7 +247,7 @@
     els.text.placeholder = "Select a note on the left, or create a new one to start typing…";
     els.text.addEventListener("input", buttons);
     els.text.addEventListener("keydown", (event) => {
-      if (event.key === "Tab" && !event.metaKey && !event.ctrlKey && !event.altKey) {
+      if (event.key === "Tab" && !event.shiftKey && !event.metaKey && !event.ctrlKey && !event.altKey) {
         event.preventDefault();
         const start = els.text.selectionStart, end = els.text.selectionEnd;
         els.text.value = `${els.text.value.slice(0, start)}  ${els.text.value.slice(end)}`;

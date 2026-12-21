@@ -1133,6 +1133,18 @@
         const box = $("convo-message");
         box.value = [queued.message, box.value.trim()].filter(Boolean).join("\n\n");
         typed(from, box.value);
+        if (Array.isArray(queued.memory) && queued.memory.length) {
+          const merged = [];
+          const seen = new Set();
+          for (const item of [...queued.memory, ...state.memory]) {
+            const key = `${item.location}:${item.chunk_id ?? ""}`;
+            if (seen.has(key) || merged.length >= MEMORY_COUNT) continue;
+            seen.add(key);
+            merged.push(memoryItem(item));
+          }
+          state.memory = merged;
+          renderMemoryChips();
+        }
         box.focus();
       }
       if (state.selected === from) $("convo-send-error").hidden = true;
@@ -1194,7 +1206,8 @@
           renderAttachments();
         }
         if (sent.memory?.length) {
-          state.memory = [];
+          const sentKeys = new Set(sent.memory.map((item) => `${item.location}:${item.chunk_id ?? ""}`));
+          state.memory = state.memory.filter((item) => !sentKeys.has(`${item.location}:${item.chunk_id ?? ""}`));
           renderMemoryChips();
         }
       }

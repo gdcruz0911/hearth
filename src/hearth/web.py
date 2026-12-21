@@ -333,7 +333,8 @@ class HearthWebApplication:
             if method == "GET" and parts == ["read"]:
                 return self._json_response(notes.read_note(self._notes_root, query.get("path", [""])[0]))
             if method == "POST" and parts == ["save"]:
-                return self._json_response(notes.save_note(self._service, self._notes_root, payload.get("path"), payload.get("content")))
+                return self._json_response(notes.save_note(self._service, self._notes_root, payload.get("path"), payload.get("content"),
+                                                           expected_sha256=payload.get("expected_sha256")))
             if method == "POST" and parts == ["rename"]:
                 return self._json_response(notes.rename_note(self._service, self._notes_root, payload.get("from"), payload.get("to")))
             if method == "POST" and parts == ["delete"]:
@@ -364,7 +365,8 @@ class HearthWebApplication:
             if method == "GET" and len(parts) == 2:
                 return self._json_response(skills.read_skill(unquote(parts[0]), unquote(parts[1]), roots=self._skills_roots))
             if method == "POST" and parts == ["save"]:
-                return self._json_response(skills.save_skill(payload.get("root"), payload.get("name"), payload.get("content"), roots=self._skills_roots))
+                return self._json_response(skills.save_skill(payload.get("root"), payload.get("name"), payload.get("content"),
+                                                             roots=self._skills_roots, expected_sha256=payload.get("expected_sha256")))
             if method == "POST" and parts == ["toggle"]:
                 return self._json_response(skills.toggle_skill(payload.get("name"), payload.get("target_root"), payload.get("enabled"), roots=self._skills_roots))
             if method == "POST" and parts == ["promote"]:

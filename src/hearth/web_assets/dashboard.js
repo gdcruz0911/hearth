@@ -280,7 +280,7 @@ function pad(container, { content = "", onSave = null, onChange = null, label = 
     onChange?.(text.value);
   });
   text.addEventListener("keydown", (event) => {
-    if (event.key === "Tab" && !event.metaKey && !event.ctrlKey && !event.altKey) {
+    if (event.key === "Tab" && !event.shiftKey && !event.metaKey && !event.ctrlKey && !event.altKey) {
       event.preventDefault();
       insertTab(text);
     } else if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "s") {

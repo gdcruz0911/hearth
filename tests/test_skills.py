@@ -93,7 +93,7 @@ class SkillsTests(unittest.TestCase):
 
         self.assertEqual(skills.read_skill("codex", "prototype", self.roots), {"skill": {
             "root": "codex", "name": "prototype", "kind": "dir", "target_root": None,
-            "content": (codex / "SKILL.md").read_text(),
+            "content": (codex / "SKILL.md").read_text(), "sha256": listed["instances"][1]["sha256"],
         }})
         (codex / "SKILL.md").chmod(0o640)
         saved = skills.save_skill("codex", "prototype", "# Claude\n", self.roots)
@@ -218,3 +218,11 @@ class SkillsTests(unittest.TestCase):
         self.assertFalse(canonical.exists())
         self.assertFalse(codex.is_symlink())
         self.assertFalse(gemini.is_symlink())
+
+    def test_save_refuses_overwriting_external_edit_when_digest_is_stale(self) -> None:
+        folder = self.write("hearth", "guarded", "---\nname: guarded\n---\nV1\n")
+        first = skills.read_skill("hearth", "guarded", roots=self.roots)["skill"]
+        (folder / "SKILL.md").write_text("---\nname: guarded\n---\nExternal edit\n", encoding="utf-8")
+
+        self.assert_status(409, skills.save_skill, "hearth", "guarded", "Stale\n", expected_sha256=first["sha256"])
+        self.assertIn("External edit", (folder / "SKILL.md").read_text(encoding="utf-8"))

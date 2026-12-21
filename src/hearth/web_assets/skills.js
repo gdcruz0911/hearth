@@ -284,8 +284,10 @@
         const { skill } = await api(`skills/${encodeURIComponent(root)}/${encodeURIComponent(name)}`);
         if (request !== editorRequest) return;
         pad.replaceChildren();
+        let currentSha = skill.sha256 || sha256;
         const save = async (content) => {
-          await api("skills/save", { root, name, content });
+          const saved = await api("skills/save", { root, name, content, ...(currentSha ? { expected_sha256: currentSha } : {}) });
+          currentSha = saved.skill?.sha256 || currentSha;
           await refresh();
           say("SKILL.md saved.");
         };

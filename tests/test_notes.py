@@ -206,6 +206,16 @@ class NotesTests(unittest.TestCase):
         self.assertEqual(listed["notes"], [])
         self.assertEqual(searched["hits"], [])
 
+    def test_save_refuses_overwriting_external_edit_when_digest_is_stale(self) -> None:
+        first = notes.save_note(self.service, self.root, "notes/conflict.md", "# V1\n")["note"]
+        (self.root / "notes" / "conflict.md").write_text("# External edit\n", encoding="utf-8")
+
+        with self.assertRaises(notes.NotesError) as raised:
+            notes.save_note(self.service, self.root, "notes/conflict.md", "# Stale save\n", expected_sha256=first["sha256"])
+
+        self.assertEqual(raised.exception.status, 409)
+        self.assertEqual((self.root / "notes" / "conflict.md").read_text(encoding="utf-8"), "# External edit\n")
+
 
 class StoreLockTests(unittest.TestCase):
     def test_threads_share_one_store_without_errors(self) -> None:

@@ -6,6 +6,7 @@ each list or search by comparing file size and mtime, so there is no watcher or 
 """
 from __future__ import annotations
 
+import hashlib
 import os
 import stat
 import subprocess
@@ -147,7 +148,8 @@ def _shown_root(root: Path) -> str:
 
 
 def _payload(rel: PurePosixPath, path: Path, text: str) -> dict[str, object]:
-    return {"path": rel.as_posix(), "title": _title(rel, text), "content": text, "updated": int(path.stat().st_mtime)}
+    return {"path": rel.as_posix(), "title": _title(rel, text), "content": text, "updated": int(path.stat().st_mtime),
+            "sha256": hashlib.sha256(text.encode("utf-8")).hexdigest()}
 
 
 def list_notes(service: HearthService, notes_root: Path | None = None) -> dict[str, object]:
@@ -189,14 +191,19 @@ def _index(service: HearthService, root: Path, path: Path) -> bool:
         raise NotesError(f"The note was saved but not indexed: {exc}", 500) from exc
 
 
-def save_note(service: HearthService, notes_root: Path | None, rel_path: object, content: object) -> dict[str, object]:
+def save_note(service: HearthService, notes_root: Path | None, rel_path: object, content: object,
+              expected_sha256: str | None = None) -> dict[str, object]:
     """Write the note atomically (a hidden temp file, then os.replace), then index it, or drop its record when blank."""
     if not isinstance(content, str):
         raise NotesError("Note content must be text.")
+    if expected_sha256 is not None and not isinstance(expected_sha256, str):
+        raise NotesError("Expected note digest must be text.")
     root = (notes_root or default_root()).expanduser().resolve()
     rel, path = _note(root, rel_path)
     if path.is_dir():
         raise NotesError(f"{rel} is a folder.")
+    if expected_sha256 is not None and path.is_file() and hashlib.sha256(path.read_bytes()).hexdigest() != expected_sha256:
+        raise NotesError("This note changed on disk since you opened it. Next: reopen it before saving.", 409)
     path.parent.mkdir(parents=True, exist_ok=True)
     rel, path = _note(root, rel_path)  # a folder made just now could have raced with a symlink
     descriptor, temporary = tempfile.mkstemp(prefix=".", suffix=".tmp", dir=path.parent)
